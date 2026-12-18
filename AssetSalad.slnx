@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AssetSalad.App/AssetSalad.App.csproj" />
+    <Project Path="src/AssetSalad.Core/AssetSalad.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AssetSalad.Tests/AssetSalad.Tests.csproj" />
+  </Folder>
+</Solution>

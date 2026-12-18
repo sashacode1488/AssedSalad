@@ -1,0 +1,2918 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Media;
+using System.Text;
+using AssetsTools.NET.Texture;
+using AssetSalad.Core.Models;
+using AssetSalad.Core.Services;
+
+namespace AssetSalad.App.Controls;
+
+/// <summary>
+/// Self-contained context-aware viewer and editor for a single open Unity .assets document.
+/// </summary>
+internal sealed class DocumentWorkspaceControl : UserControl
+{
+    private readonly AssetsFileService _service;
+    private readonly SplitContainer _splitContainer;
+    private readonly TextBox _searchBox;
+    private readonly System.Windows.Forms.Timer _searchTimer;
+    private readonly ComboBox _typeFilterBox;
+    private readonly DoubleBufferedListView _assetListView;
+
+    private readonly Label _assetHeaderLabel;
+    private readonly Button _exportAssetButton;
+    private readonly Button _revertAssetButton;
+    private readonly CheckBox _advancedToggle;
+    private readonly Panel _contentHost;
+
+    // 1. Empty state
+    private readonly Panel _emptySelectionPanel;
+
+    // 2. Texture2D
+    private readonly Panel _texturePanel;
+    private readonly PictureBox _texturePictureBox;
+    private readonly Label _textureInfoLabel;
+    private readonly Button _replaceTextureButton;
+    private readonly ComboBox _texFormatCombo;
+    private readonly Button _exportPngButton;
+    private byte[]? _currentTexturePng;
+
+    // 3. Sprite
+    private readonly Panel _spritePanel;
+    private readonly PictureBox _spritePictureBox;
+    private readonly Label _spriteInfoLabel;
+    private readonly Button _exportSpritePngButton;
+    private readonly Button _openSpriteTextureButton;
+    private SpriteInfo? _currentSpriteInfo;
+
+    // 4. AudioClip
+    private readonly Panel _audioPanel;
+    private readonly Label _audioInfoLabel;
+    private readonly Button _playAudioButton;
+    private readonly Button _stopAudioButton;
+    private readonly Button _replaceAudioButton;
+    private readonly Button _exportWavButton;
+    private readonly Button _exportFsbButton;
+    private byte[]? _currentAudioWav;
+    private byte[]? _currentAudioRaw;
+    private string _currentAudioRawExt = ".fsb";
+    private SoundPlayer? _soundPlayer;
+
+    // 5. Mesh
+    private readonly Panel _meshPanel;
+    private readonly MeshPreviewControl _meshPreviewControl;
+    private readonly Label _meshInfoLabel;
+    private readonly Button _exportObjButton;
+
+    // 6. TextAsset
+    private readonly Panel _textPanel;
+    private readonly TextBox _textEditorBox;
+    private readonly Button _applyTextButton;
+    private readonly Button _importTextButton;
+    private readonly Button _exportTextButton;
+
+    // 7. Material
+    private readonly Panel _materialPanel;
+    private readonly TextBox _matKeywordsBox;
+    private readonly Button _matApplyButton;
+    private readonly DoubleBufferedListView _matTexturesList;
+    private readonly Button _matOpenTextureButton;
+    private readonly FlowLayoutPanel _matColorsFlow;
+    private readonly DataGridView _matFloatsGrid;
+    private readonly Dictionary<string, (float R, float G, float B, float A)> _matColorEdits = new();
+
+    // 8. AnimationClip
+    private readonly Panel _animPanel;
+    private readonly Label _animSummaryLabel;
+    private readonly TextBox _animSampleRateBox;
+    private readonly TextBox _animWrapModeBox;
+    private readonly CheckBox _animLoopCheck;
+    private readonly Button _animApplyButton;
+    private readonly Button _animExportJsonButton;
+    private string _currentAnimJson = string.Empty;
+
+    // 9. GameObject
+    private readonly Panel _gameObjectPanel;
+    private readonly TextBox _goNameBox;
+    private readonly CheckBox _goActiveCheck;
+    private readonly TextBox _goLayerBox;
+    private readonly TextBox _goTagBox;
+    private readonly Button _goApplyButton;
+    private readonly DoubleBufferedListView _goComponentsList;
+    private readonly Button _goOpenComponentButton;
+    private readonly MeshPreviewControl _goPreviewMesh;
+    private readonly PictureBox _goPreviewPicture;
+    private readonly ParticlePreviewControl _goPreviewParticle;
+    private readonly Label _goPreviewInfoLabel;
+    private readonly Label _goPreviewEmptyLabel;
+
+    // 10. Transform / RectTransform
+    private readonly Panel _transformPanel;
+    private readonly TextBox[] _trPosBoxes = new TextBox[3];
+    private readonly TextBox[] _trRotBoxes = new TextBox[4];
+    private readonly TextBox[] _trScaleBoxes = new TextBox[3];
+    private readonly Label _trInfoLabel;
+    private readonly Button _trApplyButton;
+    private readonly Button _trOpenGoButton;
+    private long _currentTransformGoPathId;
+
+    // 11. Shader
+    private readonly Panel _shaderPanel;
+    private readonly TextBox _shaderSummaryBox;
+    private readonly Button _shaderExportBtn;
+
+    // 12. Font
+    private readonly Panel _fontPanel;
+    private readonly Label _fontInfoLabel;
+    private readonly Button _fontExportBtn;
+    private readonly Button _fontReplaceBtn;
+    private FontInfo? _currentFontInfo;
+    private byte[]? _currentFontBytes;
+
+    // 13. VideoClip
+    private readonly Panel _videoPanel;
+    private readonly Label _videoInfoLabel;
+    private readonly Button _videoPlayBtn;
+    private readonly Button _videoExportBtn;
+    private readonly Button _videoReplaceBtn;
+    private VideoClipInfo? _currentVideoInfo;
+    private byte[]? _currentVideoBytes;
+
+    // 14. ParticleSystem
+    private readonly Panel _particlePanel;
+    private readonly ParticlePreviewControl _particlePreviewControl;
+    private readonly Label _particleInfoLabel;
+
+    // 13. Advanced (Properties / Raw Hex)
+    private readonly Panel _advancedPanel;
+    private readonly TabControl _advancedTabs;
+    private readonly TabPage _propsTab;
+    private readonly TabPage _hexTab;
+    private readonly Label _schemaNoticeLabel;
+    private readonly TreeView _propertyTree;
+    private readonly Label _selectedFieldLabel;
+    private readonly TextBox _fieldValueBox;
+    private readonly Button _applyFieldButton;
+    private readonly Button _addArrayItemButton;
+    private readonly Button _removeArrayItemButton;
+    private readonly Button _jumpPptrButton;
+    private readonly TextBox _hexBox;
+    private readonly Button _exportRawButton;
+    private readonly Button _importRawButton;
+    private readonly Button _importJsonButton;
+    private readonly Button _removeAssetButton;
+
+    private AssetEntry? _selectedEntry;
+    private AssetPropertyNode? _selectedPropertyNode;
+    private AssetPropertyNode? _selectedArrayNode;
+    private int _selectedArrayElementIndex = -1;
+    private int[]? _pendingPropertyPath;
+    private (int FileId, long PathId)? _selectedPptrTarget;
+    private readonly List<AssetEntry> _filteredEntries = new();
+    private bool _suppressFilterEvents;
+    private Control? _activeDedicatedPanel;
+    private bool _propsLoadedForCurrent;
+    private bool _hexLoadedForCurrent;
+
+    public OpenAssetsDocument Document { get; }
+    public AssetEntry? SelectedEntry => _selectedEntry;
+
+    public event EventHandler? DocumentChanged;
+    public event EventHandler<(OpenAssetsDocument Doc, long PathId)>? NavigateToAssetRequested;
+
+    public DocumentWorkspaceControl(AssetsFileService service, OpenAssetsDocument document)
+    {
+        _service = service;
+        Document = document;
+        Dock = DockStyle.Fill;
+
+        _splitContainer = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Vertical
+        };
+        bool initialSplitApplied = false;
+        _splitContainer.SizeChanged += (_, _) =>
+        {
+            if (initialSplitApplied || _splitContainer.Width < 700)
+                return;
+            initialSplitApplied = true;
+            _splitContainer.Panel1MinSize = 240;
+            _splitContainer.Panel2MinSize = 360;
+            int desired = Math.Clamp(360, _splitContainer.Panel1MinSize, _splitContainer.Width - _splitContainer.Panel2MinSize);
+            _splitContainer.SplitterDistance = desired;
+        };
+
+        // --- LEFT PANE ---
+        var leftLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        leftLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var filterBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            Padding = new Padding(4)
+        };
+        filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65F));
+        filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35F));
+
+        _searchBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            PlaceholderText = "Search..."
+        };
+        _searchTimer = new System.Windows.Forms.Timer { Interval = 120 };
+        _searchTimer.Tick += (_, _) =>
+        {
+            _searchTimer.Stop();
+            PopulateAssetList();
+        };
+        _searchBox.TextChanged += (_, _) =>
+        {
+            _searchTimer.Stop();
+            _searchTimer.Start();
+        };
+
+        _typeFilterBox = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        _typeFilterBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_suppressFilterEvents)
+                PopulateAssetList();
+        };
+
+        filterBar.Controls.Add(_searchBox, 0, 0);
+        filterBar.Controls.Add(_typeFilterBox, 1, 0);
+
+        _assetListView = new DoubleBufferedListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = false,
+            HideSelection = false,
+            MultiSelect = false,
+            VirtualMode = true
+        };
+        _assetListView.Columns.Add("Name", 185);
+        _assetListView.Columns.Add("Type", 95);
+        _assetListView.Columns.Add("Size", 72, HorizontalAlignment.Right);
+        _assetListView.RetrieveVirtualItem += (_, e) =>
+        {
+            if (e.ItemIndex < 0 || e.ItemIndex >= _filteredEntries.Count)
+            {
+                e.Item = new ListViewItem(string.Empty);
+                return;
+            }
+            var entry = _filteredEntries[e.ItemIndex];
+            var item = new ListViewItem(FormatListDisplayName(entry));
+            item.SubItems.Add(entry.TypeName);
+            item.SubItems.Add(FormatByteSize(entry.ByteSize));
+            item.Tag = entry;
+            ApplyListItemStyle(item, entry);
+            e.Item = item;
+        };
+        _assetListView.SelectedIndexChanged += (_, _) => OnAssetSelected();
+
+        leftLayout.Controls.Add(filterBar, 0, 0);
+        leftLayout.Controls.Add(_assetListView, 0, 1);
+        _splitContainer.Panel1.Controls.Add(leftLayout);
+
+        // --- RIGHT PANE ---
+        var rightLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var headerBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = SystemColors.ControlLight,
+            Padding = new Padding(10, 6, 10, 6),
+            AutoSize = true
+        };
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _assetHeaderLabel = new Label
+        {
+            Dock = DockStyle.Fill,
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+            Text = "Select an asset from the list",
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoSize = true
+        };
+
+        _exportAssetButton = new Button
+        {
+            Text = "Export...",
+            AutoSize = true,
+            Enabled = false,
+            Padding = new Padding(6, 2, 6, 2),
+            Margin = new Padding(0, 0, 6, 0),
+            Anchor = AnchorStyles.Right
+        };
+        _exportAssetButton.Click += (_, _) => ExportSelectedAssetSmart();
+
+        _revertAssetButton = new Button
+        {
+            Text = "Revert",
+            AutoSize = true,
+            Visible = false,
+            Padding = new Padding(6, 2, 6, 2),
+            Margin = new Padding(0, 0, 6, 0),
+            Anchor = AnchorStyles.Right
+        };
+        _revertAssetButton.Click += (_, _) => RevertSelectedAsset();
+
+        _advancedToggle = new CheckBox
+        {
+            Appearance = Appearance.Button,
+            Text = "Inspector / Hex",
+            AutoSize = true,
+            Enabled = false,
+            Padding = new Padding(6, 2, 6, 2),
+            Anchor = AnchorStyles.Right
+        };
+        _advancedToggle.CheckedChanged += (_, _) => OnAdvancedToggleChanged();
+
+        headerBar.Controls.Add(_assetHeaderLabel, 0, 0);
+        headerBar.Controls.Add(_exportAssetButton, 1, 0);
+        headerBar.Controls.Add(_revertAssetButton, 2, 0);
+        headerBar.Controls.Add(_advancedToggle, 3, 0);
+
+        _contentHost = new Panel { Dock = DockStyle.Fill };
+
+        _emptySelectionPanel = BuildEmptySelectionPanel();
+        (_texturePanel, _texturePictureBox, _textureInfoLabel, _replaceTextureButton, _texFormatCombo, _exportPngButton) = BuildTexturePanel();
+        (_spritePanel, _spritePictureBox, _spriteInfoLabel, _exportSpritePngButton, _openSpriteTextureButton) = BuildSpritePanel();
+        (_audioPanel, _audioInfoLabel, _playAudioButton, _stopAudioButton, _replaceAudioButton, _exportWavButton, _exportFsbButton) = BuildAudioPanel();
+        (_meshPanel, _meshPreviewControl, _meshInfoLabel, _exportObjButton) = BuildMeshPanel();
+        (_textPanel, _textEditorBox, _applyTextButton, _importTextButton, _exportTextButton) = BuildTextPanel();
+        (_materialPanel, _matKeywordsBox, _matApplyButton, _matTexturesList, _matOpenTextureButton, _matColorsFlow, _matFloatsGrid) = BuildMaterialPanel();
+        (_animPanel, _animSummaryLabel, _animSampleRateBox, _animWrapModeBox, _animLoopCheck, _animApplyButton, _animExportJsonButton) = BuildAnimationPanel();
+        (_gameObjectPanel, _goNameBox, _goActiveCheck, _goLayerBox, _goTagBox, _goApplyButton, _goComponentsList, _goOpenComponentButton, _goPreviewMesh, _goPreviewPicture, _goPreviewParticle, _goPreviewInfoLabel, _goPreviewEmptyLabel) = BuildGameObjectPanel();
+        _transformPanel = BuildTransformPanel(out _trInfoLabel, out _trApplyButton, out _trOpenGoButton);
+        (_shaderPanel, _shaderSummaryBox, _shaderExportBtn) = BuildShaderPanel();
+        (_fontPanel, _fontInfoLabel, _fontExportBtn, _fontReplaceBtn) = BuildFontPanel();
+        (_videoPanel, _videoInfoLabel, _videoPlayBtn, _videoExportBtn, _videoReplaceBtn) = BuildVideoPanel();
+        (_particlePanel, _particlePreviewControl, _particleInfoLabel) = BuildParticlePanel();
+        (_advancedPanel, _advancedTabs, _propsTab, _hexTab, _schemaNoticeLabel, _propertyTree, _selectedFieldLabel, _fieldValueBox, _applyFieldButton, _addArrayItemButton, _removeArrayItemButton, _jumpPptrButton, _hexBox, _exportRawButton, _importRawButton, _importJsonButton, _removeAssetButton) = BuildAdvancedPanel();
+
+        _contentHost.Controls.AddRange(new Control[]
+        {
+            _emptySelectionPanel,
+            _texturePanel,
+            _spritePanel,
+            _audioPanel,
+            _meshPanel,
+            _textPanel,
+            _materialPanel,
+            _animPanel,
+            _gameObjectPanel,
+            _transformPanel,
+            _shaderPanel,
+            _fontPanel,
+            _videoPanel,
+            _particlePanel,
+            _advancedPanel
+        });
+
+        rightLayout.Controls.Add(headerBar, 0, 0);
+        rightLayout.Controls.Add(_contentHost, 0, 1);
+        _splitContainer.Panel2.Controls.Add(rightLayout);
+
+        Controls.Add(_splitContainer);
+
+        ShowContentPanel(_emptySelectionPanel);
+        RefreshTypeFilterOptions();
+        PopulateAssetList();
+    }
+
+    private static Panel BuildEmptySelectionPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        panel.Controls.Add(new Label
+        {
+            Dock = DockStyle.Fill,
+            Text = "Select an asset from the list on the left",
+            ForeColor = SystemColors.GrayText,
+            Font = new Font("Segoe UI", 10.5F),
+            TextAlign = ContentAlignment.MiddleCenter
+        });
+        return panel;
+    }
+
+    private (Panel panel, PictureBox pictureBox, Label infoLabel, Button replaceBtn, ComboBox formatCombo, Button exportBtn) BuildTexturePanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
+
+        var replaceBtn = new Button { Text = "Replace (PNG/JPG)...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        replaceBtn.Click += (_, _) => ReplaceTextureFromFile();
+        var formatCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 85,
+            Margin = new Padding(4, 4, 6, 0),
+            Enabled = false
+        };
+        formatCombo.Items.AddRange(new object[] { "RGBA32", "DXT5", "DXT1" });
+        formatCombo.SelectedIndex = 0;
+        var exportBtn = new Button { Text = "Export PNG...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportBtn.Click += (_, _) => ExportTexturePng();
+        var infoLabel = new Label { AutoSize = true, Margin = new Padding(10, 7, 4, 0) };
+        bottomBar.Controls.AddRange(new Control[] { replaceBtn, formatCombo, exportBtn, infoLabel });
+
+        var pictureBox = new PictureBox
+        {
+            Dock = DockStyle.Fill,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.FromArgb(36, 40, 48)
+        };
+
+        panel.Controls.Add(pictureBox);
+        panel.Controls.Add(bottomBar);
+        return (panel, pictureBox, infoLabel, replaceBtn, formatCombo, exportBtn);
+    }
+
+    private (Panel panel, PictureBox pictureBox, Label infoLabel, Button exportBtn, Button openTexBtn) BuildSpritePanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
+
+        var exportBtn = new Button { Text = "Export Sprite PNG...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportBtn.Click += (_, _) => ExportSpritePng();
+        var openTexBtn = new Button { Text = "Open Source Texture", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        openTexBtn.Click += (_, _) =>
+        {
+            if (_currentSpriteInfo != null && _currentSpriteInfo.TextureFileId == 0 && _currentSpriteInfo.TexturePathId != 0)
+                SelectAssetByPathId(_currentSpriteInfo.TexturePathId);
+        };
+        var infoLabel = new Label { AutoSize = true, Margin = new Padding(10, 7, 4, 0) };
+        bottomBar.Controls.AddRange(new Control[] { exportBtn, openTexBtn, infoLabel });
+
+        var pictureBox = new PictureBox
+        {
+            Dock = DockStyle.Fill,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BackColor = Color.FromArgb(36, 40, 48)
+        };
+
+        panel.Controls.Add(pictureBox);
+        panel.Controls.Add(bottomBar);
+        return (panel, pictureBox, infoLabel, exportBtn, openTexBtn);
+    }
+
+    private (Panel panel, Label infoLabel, Button playBtn, Button stopBtn, Button replaceBtn, Button exportWavBtn, Button exportFsbBtn) BuildAudioPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(24)
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var infoLabel = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 10F),
+            Margin = new Padding(0, 0, 0, 14)
+        };
+
+        var btnRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true };
+        var playBtn = new Button { Text = "▶ Play", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        playBtn.Click += (_, _) => PlayCurrentAudio();
+        var stopBtn = new Button { Text = "■ Stop", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        stopBtn.Click += (_, _) => StopCurrentAudio();
+        var replaceBtn = new Button { Text = "Replace Audio...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        replaceBtn.Click += (_, _) => ReplaceCurrentAudio();
+        var exportWavBtn = new Button { Text = "Export WAV...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        exportWavBtn.Click += (_, _) => ExportCurrentWav();
+        var exportFsbBtn = new Button { Text = "FSB...", AutoSize = true, Padding = new Padding(8, 4, 8, 4), Enabled = false };
+        exportFsbBtn.Click += (_, _) => ExportCurrentFsb();
+
+        btnRow.Controls.AddRange(new Control[] { playBtn, stopBtn, replaceBtn, exportWavBtn, exportFsbBtn });
+        layout.Controls.Add(infoLabel, 0, 0);
+        layout.Controls.Add(btnRow, 0, 1);
+        panel.Controls.Add(layout);
+
+        return (panel, infoLabel, playBtn, stopBtn, replaceBtn, exportWavBtn, exportFsbBtn);
+    }
+
+    private (Panel panel, MeshPreviewControl preview, Label infoLabel, Button exportBtn) BuildMeshPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var preview = new MeshPreviewControl { Dock = DockStyle.Fill };
+
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+        var exportBtn = new Button { Text = "Export .obj...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportBtn.Click += (_, _) => ExportCurrentMeshObj();
+        var resetBtn = new Button { Text = "Reset View", AutoSize = true, Padding = new Padding(8, 3, 8, 3) };
+        resetBtn.Click += (_, _) => preview.ResetView();
+        var wireCheck = new CheckBox { Text = "Wireframe", Checked = true, AutoSize = true, Margin = new Padding(10, 6, 4, 0) };
+        wireCheck.CheckedChanged += (_, _) => preview.ShowWireframe = wireCheck.Checked;
+        var solidCheck = new CheckBox { Text = "Solid", Checked = true, AutoSize = true, Margin = new Padding(4, 6, 4, 0) };
+        solidCheck.CheckedChanged += (_, _) => preview.ShowSolid = solidCheck.Checked;
+        var lightCheck = new CheckBox { Text = "Lighting", Checked = true, AutoSize = true, Margin = new Padding(4, 6, 8, 0) };
+        lightCheck.CheckedChanged += (_, _) => preview.EnableLighting = lightCheck.Checked;
+        var infoLabel = new Label { AutoSize = true, Margin = new Padding(8, 7, 4, 0) };
+
+        bottomBar.Controls.AddRange(new Control[] { exportBtn, resetBtn, wireCheck, solidCheck, lightCheck, infoLabel });
+        panel.Controls.Add(preview);
+        panel.Controls.Add(bottomBar);
+        return (panel, preview, infoLabel, exportBtn);
+    }
+
+    private (Panel panel, TextBox editor, Button applyBtn, Button importBtn, Button exportBtn) BuildTextPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+
+        var applyBtn = new Button { Text = "Apply", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        applyBtn.Click += (_, _) => ApplyTextEdit();
+        var importBtn = new Button { Text = "Import .txt...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        importBtn.Click += (_, _) => ImportTextAsset();
+        var exportBtn = new Button { Text = "Export .txt...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportBtn.Click += (_, _) => ExportTextAsset();
+        bottomBar.Controls.AddRange(new Control[] { applyBtn, importBtn, exportBtn });
+
+        var editor = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            AcceptsTab = true,
+            Font = new Font("Consolas", 10F),
+            Enabled = false
+        };
+
+        panel.Controls.Add(editor);
+        panel.Controls.Add(bottomBar);
+        return (panel, editor, applyBtn, importBtn, exportBtn);
+    }
+
+    private (
+        Panel panel,
+        TextBox keywordsBox,
+        Button applyBtn,
+        DoubleBufferedListView texList,
+        Button openTexBtn,
+        FlowLayoutPanel colorsFlow,
+        DataGridView floatsGrid) BuildMaterialPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(10) };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 42F));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 58F));
+
+        var topBar = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, AutoSize = true };
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topBar.Controls.Add(new Label { Text = "Keywords:", AutoSize = true, Margin = new Padding(0, 6, 8, 0) }, 0, 0);
+        var keywordsBox = new TextBox { Dock = DockStyle.Fill };
+        var applyBtn = new Button { Text = "Apply", AutoSize = true, Padding = new Padding(10, 2, 10, 2) };
+        applyBtn.Click += (_, _) => ApplyMaterialEdits();
+        topBar.Controls.Add(keywordsBox, 1, 0);
+        topBar.Controls.Add(applyBtn, 2, 0);
+
+        var texGroup = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 8, 0, 4) };
+        texGroup.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        texGroup.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        var texHdr = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+        texHdr.Controls.Add(new Label { Text = "Texture Slots:", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Margin = new Padding(0, 4, 8, 0) });
+        var openTexBtn = new Button { Text = "Open Texture", AutoSize = true, Enabled = false };
+        texHdr.Controls.Add(openTexBtn);
+
+        var texList = new DoubleBufferedListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            HideSelection = false,
+            MultiSelect = false
+        };
+        texList.Columns.Add("Slot", 150);
+        texList.Columns.Add("Texture", 260);
+        texList.SelectedIndexChanged += (_, _) =>
+        {
+            openTexBtn.Enabled = texList.SelectedItems.Count > 0 &&
+                texList.SelectedItems[0].Tag is MaterialTextureSlot slot &&
+                slot.FileId == 0 && slot.PathId != 0;
+        };
+        void OpenSelectedMatTex()
+        {
+            if (texList.SelectedItems.Count > 0 && texList.SelectedItems[0].Tag is MaterialTextureSlot slot &&
+                slot.FileId == 0 && slot.PathId != 0)
+            {
+                SelectAssetByPathId(slot.PathId);
+            }
+        }
+        openTexBtn.Click += (_, _) => OpenSelectedMatTex();
+        texList.DoubleClick += (_, _) => OpenSelectedMatTex();
+
+        texGroup.Controls.Add(texHdr, 0, 0);
+        texGroup.Controls.Add(texList, 0, 1);
+
+        var colorsHeader = new Label { Text = "Colors (click to edit):", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Margin = new Padding(0, 6, 0, 2) };
+        var colorsFlow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 6) };
+
+        var floatsGrid = new DataGridView
+        {
+            Dock = DockStyle.Fill,
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+            RowHeadersVisible = false,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+            BackgroundColor = SystemColors.Window
+        };
+        floatsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Float Property", ReadOnly = true });
+        floatsGrid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Value", ReadOnly = false });
+
+        layout.Controls.Add(topBar, 0, 0);
+        layout.Controls.Add(texGroup, 0, 1);
+        layout.Controls.Add(colorsHeader, 0, 2);
+        layout.Controls.Add(colorsFlow, 0, 3);
+        layout.Controls.Add(floatsGrid, 0, 4);
+        panel.Controls.Add(layout);
+
+        return (panel, keywordsBox, applyBtn, texList, openTexBtn, colorsFlow, floatsGrid);
+    }
+
+    private (Panel panel, Label summary, TextBox rateBox, TextBox wrapBox, CheckBox loopCheck, Button applyBtn, Button exportJsonBtn) BuildAnimationPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(16) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, AutoSize = true };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
+
+        var summary = new Label { AutoSize = true, Font = new Font("Segoe UI", 9.5F), Margin = new Padding(0, 0, 0, 14) };
+        layout.SetColumnSpan(summary, 2);
+        layout.Controls.Add(summary, 0, 0);
+
+        var rateBox = new TextBox { Dock = DockStyle.Fill };
+        var wrapBox = new TextBox { Dock = DockStyle.Fill };
+        var loopCheck = new CheckBox { Text = "Loop Time", AutoSize = true, Margin = new Padding(0, 6, 0, 6) };
+
+        layout.Controls.Add(new Label { Text = "Sample Rate:", AutoSize = true, Margin = new Padding(0, 6, 12, 6) }, 0, 1);
+        layout.Controls.Add(rateBox, 1, 1);
+        layout.Controls.Add(new Label { Text = "Wrap Mode:", AutoSize = true, Margin = new Padding(0, 6, 12, 6) }, 0, 2);
+        layout.Controls.Add(wrapBox, 1, 2);
+        layout.SetColumnSpan(loopCheck, 2);
+        layout.Controls.Add(loopCheck, 0, 3);
+
+        var btnRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
+        var applyBtn = new Button { Text = "Apply", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        applyBtn.Click += (_, _) => ApplyAnimationEdits();
+        var exportJsonBtn = new Button { Text = "Export Animation (.anim.json)...", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        exportJsonBtn.Click += (_, _) => ExportAnimationJson();
+        btnRow.Controls.AddRange(new Control[] { applyBtn, exportJsonBtn });
+        layout.SetColumnSpan(btnRow, 2);
+        layout.Controls.Add(btnRow, 0, 4);
+
+        panel.Controls.Add(layout);
+        return (panel, summary, rateBox, wrapBox, loopCheck, applyBtn, exportJsonBtn);
+    }
+
+    private (Panel panel, TextBox nameBox, CheckBox activeCheck, TextBox layerBox, TextBox tagBox, Button applyBtn, DoubleBufferedListView compList, Button openCompBtn, MeshPreviewControl previewMesh, PictureBox previewPic, ParticlePreviewControl previewParticle, Label previewInfo, Label previewEmpty) BuildGameObjectPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(12) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var form = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 4, AutoSize = true };
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60F));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
+
+        var nameBox = new TextBox { Dock = DockStyle.Fill };
+        var activeCheck = new CheckBox { Text = "Active", AutoSize = true, Margin = new Padding(6, 4, 0, 0) };
+        var layerBox = new TextBox { Dock = DockStyle.Fill };
+        var tagBox = new TextBox { Dock = DockStyle.Fill };
+        var applyBtn = new Button { Text = "Apply", AutoSize = true, Padding = new Padding(10, 3, 10, 3) };
+        applyBtn.Click += (_, _) => ApplyGameObjectEdits();
+        var exportFbxBtn = new Button { Text = "Export FBX (.fbx)...", AutoSize = true, Padding = new Padding(10, 3, 10, 3) };
+        exportFbxBtn.Click += (_, _) => ExportSelectedGameObjectFbx();
+        var btnRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
+        btnRow.Controls.AddRange(new Control[] { applyBtn, exportFbxBtn });
+
+        form.Controls.Add(new Label { Text = "Name:", AutoSize = true, Margin = new Padding(0, 6, 8, 4) }, 0, 0);
+        form.Controls.Add(nameBox, 1, 0);
+        form.Controls.Add(activeCheck, 2, 0);
+        form.Controls.Add(new Label { Text = "Layer:", AutoSize = true, Margin = new Padding(0, 6, 8, 4) }, 0, 1);
+        form.Controls.Add(layerBox, 1, 1);
+        form.Controls.Add(new Label { Text = "Tag:", AutoSize = true, Margin = new Padding(12, 6, 8, 4) }, 2, 1);
+        form.Controls.Add(tagBox, 3, 1);
+        form.SetColumnSpan(btnRow, 3);
+        form.Controls.Add(btnRow, 1, 2);
+
+        var bodyGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 4, 0, 0) };
+        bodyGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45F));
+        bodyGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55F));
+
+        var leftCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 0, 8, 0) };
+        leftCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var compHdr = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+        compHdr.Controls.Add(new Label { Text = "Components:", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Margin = new Padding(0, 5, 8, 0) });
+        var openCompBtn = new Button { Text = "Open Component", AutoSize = true, Enabled = false };
+        compHdr.Controls.Add(openCompBtn);
+
+        var compList = new DoubleBufferedListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            HideSelection = false,
+            MultiSelect = false
+        };
+        compList.Columns.Add("Component Type", 150);
+        compList.Columns.Add("PathID", 95);
+        compList.SelectedIndexChanged += (_, _) =>
+        {
+            openCompBtn.Enabled = compList.SelectedItems.Count > 0 &&
+                compList.SelectedItems[0].Tag is ComponentRef cr &&
+                cr.PathId != 0;
+        };
+        void OpenSelectedComponent()
+        {
+            if (compList.SelectedItems.Count > 0 && compList.SelectedItems[0].Tag is ComponentRef cr && cr.PathId != 0)
+                JumpToPptrTarget(cr.FileId, cr.PathId);
+        }
+        openCompBtn.Click += (_, _) => OpenSelectedComponent();
+        compList.DoubleClick += (_, _) => OpenSelectedComponent();
+
+        leftCol.Controls.Add(compHdr, 0, 0);
+        leftCol.Controls.Add(compList, 0, 1);
+
+        var previewGroup = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        previewGroup.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        previewGroup.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var previewHdr = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+        var previewInfo = new Label
+        {
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+            Text = "Preview:",
+            Margin = new Padding(0, 5, 10, 0)
+        };
+        var previewMesh = new MeshPreviewControl { Dock = DockStyle.Fill, Visible = false, ShowWireframe = false, EnableLighting = false };
+        var goWireCheck = new CheckBox { Text = "Wireframe", Checked = false, AutoSize = true, Margin = new Padding(0, 4, 6, 0) };
+        goWireCheck.CheckedChanged += (_, _) => previewMesh.ShowWireframe = goWireCheck.Checked;
+        var goLightCheck = new CheckBox { Text = "Lighting", Checked = false, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
+        goLightCheck.CheckedChanged += (_, _) => previewMesh.EnableLighting = goLightCheck.Checked;
+        previewHdr.Controls.AddRange(new Control[] { previewInfo, goWireCheck, goLightCheck });
+
+        var previewHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(32, 36, 44) };
+        var previewPic = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(32, 36, 44), Visible = false };
+        var previewParticle = new ParticlePreviewControl { Dock = DockStyle.Fill, Visible = false };
+        var previewEmpty = new Label
+        {
+            Dock = DockStyle.Fill,
+            Text = "No Mesh / Sprite / ParticleSystem attached to this GameObject",
+            ForeColor = Color.FromArgb(165, 175, 190),
+            TextAlign = ContentAlignment.MiddleCenter,
+            Visible = true
+        };
+        previewHost.Controls.AddRange(new Control[] { previewMesh, previewPic, previewParticle, previewEmpty });
+
+        previewGroup.Controls.Add(previewHdr, 0, 0);
+        previewGroup.Controls.Add(previewHost, 0, 1);
+
+        bodyGrid.Controls.Add(leftCol, 0, 0);
+        bodyGrid.Controls.Add(previewGroup, 1, 0);
+
+        layout.Controls.Add(form, 0, 0);
+        layout.Controls.Add(bodyGrid, 0, 1);
+        panel.Controls.Add(layout);
+
+        return (panel, nameBox, activeCheck, layerBox, tagBox, applyBtn, compList, openCompBtn, previewMesh, previewPic, previewParticle, previewInfo, previewEmpty);
+    }
+
+    private Panel BuildTransformPanel(out Label infoLabel, out Button applyBtn, out Button openGoBtn)
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(16) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 5, AutoSize = true };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (int c = 0; c < 4; c++)
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+
+        infoLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 9.5F), Margin = new Padding(0, 0, 0, 12) };
+        layout.SetColumnSpan(infoLabel, 5);
+        layout.Controls.Add(infoLabel, 0, 0);
+
+        layout.Controls.Add(new Label { Text = "Position (X, Y, Z):", AutoSize = true, Margin = new Padding(0, 6, 10, 6) }, 0, 1);
+        for (int i = 0; i < 3; i++)
+        {
+            _trPosBoxes[i] = new TextBox { Dock = DockStyle.Fill };
+            layout.Controls.Add(_trPosBoxes[i], i + 1, 1);
+        }
+
+        layout.Controls.Add(new Label { Text = "Rotation (X, Y, Z, W):", AutoSize = true, Margin = new Padding(0, 6, 10, 6) }, 0, 2);
+        for (int i = 0; i < 4; i++)
+        {
+            _trRotBoxes[i] = new TextBox { Dock = DockStyle.Fill };
+            layout.Controls.Add(_trRotBoxes[i], i + 1, 2);
+        }
+
+        layout.Controls.Add(new Label { Text = "Scale (X, Y, Z):", AutoSize = true, Margin = new Padding(0, 6, 10, 6) }, 0, 3);
+        for (int i = 0; i < 3; i++)
+        {
+            _trScaleBoxes[i] = new TextBox { Dock = DockStyle.Fill };
+            layout.Controls.Add(_trScaleBoxes[i], i + 1, 3);
+        }
+
+        var btnRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 12, 0, 0) };
+        applyBtn = new Button { Text = "Apply", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        applyBtn.Click += (_, _) => ApplyTransformEdits();
+        openGoBtn = new Button { Text = "Open GameObject", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        openGoBtn.Click += (_, _) =>
+        {
+            if (_currentTransformGoPathId != 0)
+                SelectAssetByPathId(_currentTransformGoPathId);
+        };
+        btnRow.Controls.AddRange(new Control[] { applyBtn, openGoBtn });
+        layout.SetColumnSpan(btnRow, 5);
+        layout.Controls.Add(btnRow, 0, 4);
+
+        panel.Controls.Add(layout);
+        return panel;
+    }
+
+    private (Panel panel, TextBox summaryBox, Button exportBtn) BuildShaderPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+        var exportBtn = new Button { Text = "Export Info (.txt)...", AutoSize = true, Padding = new Padding(8, 3, 8, 3) };
+        exportBtn.Click += (_, _) => ExportShaderInfo();
+        bottomBar.Controls.Add(exportBtn);
+
+        var summaryBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Font = new Font("Consolas", 9.5F),
+            BackColor = SystemColors.Window
+        };
+
+        panel.Controls.Add(summaryBox);
+        panel.Controls.Add(bottomBar);
+        return (panel, summaryBox, exportBtn);
+    }
+
+    private (Panel panel, Label infoLabel, Button playBtn, Button exportBtn, Button replaceBtn) BuildVideoPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(24) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, AutoSize = true };
+        var infoLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 10F), Margin = new Padding(0, 0, 0, 12) };
+        var btnRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
+        var playBtn = new Button { Text = "▶ Open in Player", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        playBtn.Click += (_, _) => OpenCurrentVideoInPlayer();
+        var exportBtn = new Button { Text = "Export Video...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        exportBtn.Click += (_, _) => ExportCurrentVideo();
+        var replaceBtn = new Button { Text = "Replace Video...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        replaceBtn.Click += (_, _) => ReplaceCurrentVideo();
+        btnRow.Controls.AddRange(new Control[] { playBtn, exportBtn, replaceBtn });
+        layout.Controls.Add(infoLabel, 0, 0);
+        layout.Controls.Add(btnRow, 0, 1);
+        panel.Controls.Add(layout);
+        return (panel, infoLabel, playBtn, exportBtn, replaceBtn);
+    }
+
+    private (Panel panel, ParticlePreviewControl preview, Label infoLabel) BuildParticlePanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var preview = new ParticlePreviewControl { Dock = DockStyle.Fill };
+
+        var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+        var pauseBtn = new Button { Text = "Pause / Resume", AutoSize = true, Padding = new Padding(8, 3, 8, 3) };
+        pauseBtn.Click += (_, _) => preview.TogglePause();
+        var restartBtn = new Button { Text = "Restart", AutoSize = true, Padding = new Padding(8, 3, 8, 3) };
+        restartBtn.Click += (_, _) => preview.Restart();
+        var infoLabel = new Label { AutoSize = true, Margin = new Padding(10, 7, 4, 0) };
+
+        bottomBar.Controls.AddRange(new Control[] { pauseBtn, restartBtn, infoLabel });
+        panel.Controls.Add(preview);
+        panel.Controls.Add(bottomBar);
+        return (panel, preview, infoLabel);
+    }
+
+    private (Panel panel, Label infoLabel, Button exportBtn, Button replaceBtn) BuildFontPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(24) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, AutoSize = true };
+        var infoLabel = new Label { AutoSize = true, Font = new Font("Segoe UI", 10F), Margin = new Padding(0, 0, 0, 12) };
+        var btnRow = new FlowLayoutPanel { AutoSize = true };
+        var exportBtn = new Button { Text = "Export Font...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        exportBtn.Click += (_, _) => ExportCurrentFont();
+        var replaceBtn = new Button { Text = "Replace Font...", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Enabled = false };
+        replaceBtn.Click += (_, _) => ReplaceCurrentFont();
+        btnRow.Controls.AddRange(new Control[] { exportBtn, replaceBtn });
+        layout.Controls.Add(infoLabel, 0, 0);
+        layout.Controls.Add(btnRow, 0, 1);
+        panel.Controls.Add(layout);
+        return (panel, infoLabel, exportBtn, replaceBtn);
+    }
+
+    private (
+        Panel panel,
+        TabControl tabs,
+        TabPage propsTab,
+        TabPage hexTab,
+        Label schemaNotice,
+        TreeView propTree,
+        Label fieldLabel,
+        TextBox fieldValueBox,
+        Button applyFieldBtn,
+        Button addArrayItemBtn,
+        Button removeArrayItemBtn,
+        Button jumpPptrBtn,
+        TextBox hexBox,
+        Button exportRawBtn,
+        Button importRawBtn,
+        Button importJsonBtn,
+        Button removeAssetBtn) BuildAdvancedPanel()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+
+        var propsTab = new TabPage("Properties");
+        var propsLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        propsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        propsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        propsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var schemaNotice = new Label
+        {
+            Dock = DockStyle.Top,
+            Padding = new Padding(6, 4, 6, 4),
+            BackColor = Color.FromArgb(255, 248, 220),
+            ForeColor = Color.FromArgb(100, 75, 0),
+            Visible = false,
+            AutoSize = true
+        };
+
+        var propTree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            ShowLines = true,
+            ShowPlusMinus = true,
+            HideSelection = false,
+            FullRowSelect = true,
+            Font = new Font("Consolas", 9.5F)
+        };
+        propTree.AfterSelect += (_, e) => OnPropertyNodeSelected(e.Node);
+        propTree.NodeMouseDoubleClick += (_, e) =>
+        {
+            if (TryExtractPptrFromTreeNode(e.Node, out int fId, out long pId))
+                JumpToPptrTarget(fId, pId);
+        };
+
+        var editorBar = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 6, RowCount = 1, AutoSize = true, Padding = new Padding(6) };
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        editorBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var fieldLabel = new Label { Text = "Field: (select a value)", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 8, 0) };
+        var fieldValueBox = new TextBox { Dock = DockStyle.Fill, Enabled = false, Font = new Font("Consolas", 9.5F) };
+        fieldValueBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                if (_applyFieldButton.Enabled)
+                    ApplySelectedFieldEdit();
+                else if (_addArrayItemButton.Enabled)
+                    AddSelectedArrayItem();
+            }
+        };
+        var applyFieldBtn = new Button { Text = "Apply", Enabled = false, AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+        applyFieldBtn.Click += (_, _) => ApplySelectedFieldEdit();
+        var addArrayItemBtn = new Button { Text = "+ Add Item", Enabled = false, AutoSize = true, Padding = new Padding(8, 2, 8, 2), Margin = new Padding(4, 3, 0, 3) };
+        addArrayItemBtn.Click += (_, _) => AddSelectedArrayItem();
+        var removeArrayItemBtn = new Button { Text = "- Remove", Enabled = false, AutoSize = true, Padding = new Padding(8, 2, 8, 2), Margin = new Padding(4, 3, 0, 3) };
+        removeArrayItemBtn.Click += (_, _) => RemoveSelectedArrayItem();
+        var jumpPptrBtn = new Button { Text = "Jump to PPtr", Enabled = false, AutoSize = true, Padding = new Padding(8, 2, 8, 2), Margin = new Padding(4, 3, 0, 3) };
+        jumpPptrBtn.Click += (_, _) =>
+        {
+            if (_selectedPptrTarget.HasValue)
+                JumpToPptrTarget(_selectedPptrTarget.Value.FileId, _selectedPptrTarget.Value.PathId);
+        };
+
+        editorBar.Controls.Add(fieldLabel, 0, 0);
+        editorBar.Controls.Add(fieldValueBox, 1, 0);
+        editorBar.Controls.Add(applyFieldBtn, 2, 0);
+        editorBar.Controls.Add(addArrayItemBtn, 3, 0);
+        editorBar.Controls.Add(removeArrayItemBtn, 4, 0);
+        editorBar.Controls.Add(jumpPptrBtn, 5, 0);
+
+        propsLayout.Controls.Add(schemaNotice, 0, 0);
+        propsLayout.Controls.Add(propTree, 0, 1);
+        propsLayout.Controls.Add(editorBar, 0, 2);
+        propsTab.Controls.Add(propsLayout);
+
+        var hexTab = new TabPage("Raw Hex");
+        var hexLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        hexLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        hexLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var hexBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Font = new Font("Consolas", 9.5F),
+            BackColor = SystemColors.Window
+        };
+
+        var hexBottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+        var exportRawBtn = new Button { Text = "Export .bin...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportRawBtn.Click += (_, _) => ExportSelectedRaw();
+        var importRawBtn = new Button { Text = "Import .bin...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        importRawBtn.Click += (_, _) => ImportSelectedRaw();
+        var importJsonBtn = new Button { Text = "Import JSON...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        importJsonBtn.Click += (_, _) => ImportSelectedJson();
+        var removeAssetBtn = new Button { Text = "Mark Removed", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        removeAssetBtn.Click += (_, _) => MarkSelectedRemoved();
+        hexBottomBar.Controls.AddRange(new Control[] { exportRawBtn, importRawBtn, importJsonBtn, removeAssetBtn });
+
+        hexLayout.Controls.Add(hexBox, 0, 0);
+        hexLayout.Controls.Add(hexBottomBar, 0, 1);
+        hexTab.Controls.Add(hexLayout);
+
+        tabs.TabPages.AddRange(new[] { propsTab, hexTab });
+        tabs.SelectedIndexChanged += (_, _) => EnsureCurrentAdvancedTabLoaded();
+
+        panel.Controls.Add(tabs);
+        return (panel, tabs, propsTab, hexTab, schemaNotice, propTree, fieldLabel, fieldValueBox, applyFieldBtn, addArrayItemBtn, removeArrayItemBtn, jumpPptrBtn, hexBox, exportRawBtn, importRawBtn, importJsonBtn, removeAssetBtn);
+    }
+
+    public void RefreshWorkspaceAfterSaveOrReload()
+    {
+        long? previousPathId = _selectedEntry?.PathId;
+        RefreshTypeFilterOptions();
+        PopulateAssetList();
+
+        if (previousPathId.HasValue)
+            SelectAssetByPathId(previousPathId.Value, resetFiltersIfHidden: false);
+    }
+
+    public void SelectAssetByPathId(long pathId, bool resetFiltersIfHidden = true)
+    {
+        int idx = _filteredEntries.FindIndex(e => e.PathId == pathId);
+        if (idx < 0 && resetFiltersIfHidden)
+        {
+            _suppressFilterEvents = true;
+            try
+            {
+                _searchTimer.Stop();
+                _searchBox.Text = string.Empty;
+                if (_typeFilterBox.Items.Count > 0)
+                    _typeFilterBox.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressFilterEvents = false;
+            }
+            PopulateAssetList();
+            idx = _filteredEntries.FindIndex(e => e.PathId == pathId);
+        }
+
+        if (idx >= 0)
+        {
+            _assetListView.SelectedIndices.Clear();
+            _assetListView.SelectedIndices.Add(idx);
+            _assetListView.EnsureVisible(idx);
+        }
+    }
+
+    private void RefreshTypeFilterOptions()
+    {
+        _suppressFilterEvents = true;
+        try
+        {
+            string? current = _typeFilterBox.SelectedItem as string;
+            _typeFilterBox.Items.Clear();
+            _typeFilterBox.Items.Add("All");
+
+            var distinctTypes = Document.Entries
+                .Select(e => e.TypeName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(t => t, StringComparer.OrdinalIgnoreCase);
+
+            foreach (string t in distinctTypes)
+                _typeFilterBox.Items.Add(t);
+
+            int idx = current != null ? _typeFilterBox.Items.IndexOf(current) : 0;
+            _typeFilterBox.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+        finally
+        {
+            _suppressFilterEvents = false;
+        }
+    }
+
+    private void PopulateAssetList()
+    {
+        string query = _searchBox.Text.Trim();
+        string? selectedType = _typeFilterBox.SelectedIndex > 0 ? _typeFilterBox.SelectedItem as string : null;
+
+        _assetListView.BeginUpdate();
+        try
+        {
+            _assetListView.VirtualListSize = 0;
+            _filteredEntries.Clear();
+            foreach (var entry in Document.Entries)
+            {
+                if (selectedType != null && !string.Equals(entry.TypeName, selectedType, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!string.IsNullOrEmpty(query))
+                {
+                    bool matches =
+                        entry.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        entry.TypeName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        entry.PathId.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.OrdinalIgnoreCase);
+                    if (!matches)
+                        continue;
+                }
+
+                _filteredEntries.Add(entry);
+            }
+            _assetListView.VirtualListSize = _filteredEntries.Count;
+            _assetListView.Invalidate();
+        }
+        finally
+        {
+            _assetListView.EndUpdate();
+        }
+    }
+
+    private static string FormatListDisplayName(AssetEntry entry)
+    {
+        if (entry.IsRemoved) return $"[×] {entry.Name}";
+        if (entry.IsModified) return $"● {entry.Name}";
+        return entry.Name;
+    }
+
+    private static string FormatByteSize(uint bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F2} MB";
+    }
+
+    private static string FormatEntryStatusSuffix(AssetEntry entry)
+    {
+        if (entry.IsRemoved) return "  [Removed]";
+        if (entry.IsModified) return "  [Modified]";
+        return string.Empty;
+    }
+
+    private static void ApplyListItemStyle(ListViewItem item, AssetEntry entry)
+    {
+        if (entry.IsRemoved)
+        {
+            item.ForeColor = SystemColors.GrayText;
+            item.BackColor = Color.FromArgb(245, 235, 235);
+        }
+        else if (entry.IsModified)
+        {
+            item.ForeColor = Color.FromArgb(15, 90, 35);
+            item.BackColor = Color.FromArgb(232, 248, 235);
+        }
+        else
+        {
+            item.ForeColor = SystemColors.WindowText;
+            item.BackColor = SystemColors.Window;
+        }
+    }
+
+    private void OnAssetSelected()
+    {
+        if (_assetListView.SelectedIndices.Count == 0)
+        {
+            _selectedEntry = null;
+            ClearInspector();
+            DocumentChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        int selIdx = _assetListView.SelectedIndices[0];
+        if (selIdx < 0 || selIdx >= _filteredEntries.Count)
+        {
+            _selectedEntry = null;
+            ClearInspector();
+            DocumentChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        var entry = _filteredEntries[selIdx];
+        _selectedEntry = entry;
+        LoadAssetIntoInspector(entry);
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ClearInspector()
+    {
+        StopCurrentAudio();
+        _assetHeaderLabel.Text = "Select an asset from the list";
+        _exportAssetButton.Enabled = false;
+        _revertAssetButton.Visible = false;
+        _advancedToggle.Enabled = false;
+        _activeDedicatedPanel = null;
+        _propsLoadedForCurrent = false;
+        _hexLoadedForCurrent = false;
+
+        _propertyTree.Nodes.Clear();
+        _selectedPropertyNode = null;
+        _selectedArrayNode = null;
+        _selectedArrayElementIndex = -1;
+        _selectedPptrTarget = null;
+        _selectedFieldLabel.Text = "Field: (select a value)";
+        _fieldValueBox.Text = string.Empty;
+        _fieldValueBox.Enabled = false;
+        _applyFieldButton.Enabled = false;
+        _addArrayItemButton.Enabled = false;
+        _removeArrayItemButton.Enabled = false;
+        _jumpPptrButton.Enabled = false;
+        _schemaNoticeLabel.Visible = false;
+
+        SetPictureBoxImage(_texturePictureBox, null);
+        SetPictureBoxImage(_spritePictureBox, null);
+        _currentTexturePng = null;
+        _currentSpriteInfo = null;
+        _currentAudioWav = null;
+        _currentAudioRaw = null;
+        _currentFontInfo = null;
+        _currentFontBytes = null;
+        _currentVideoInfo = null;
+        _currentVideoBytes = null;
+        _meshPreviewControl.SetMesh(null);
+        _particlePreviewControl.SetParticleSystem(null);
+        _goPreviewParticle.SetParticleSystem(null);
+        _hexBox.Text = string.Empty;
+
+        ShowContentPanel(_emptySelectionPanel);
+    }
+
+    private void LoadAssetIntoInspector(AssetEntry entry)
+    {
+        StopCurrentAudio();
+        _propsLoadedForCurrent = false;
+        _hexLoadedForCurrent = false;
+        _selectedPropertyNode = null;
+        _propertyTree.Nodes.Clear();
+        _hexBox.Text = string.Empty;
+
+        _assetHeaderLabel.Text = $"{entry.Name}   •   {entry.TypeName}   •   {FormatByteSize(entry.ByteSize)}   •   #{entry.PathId}{FormatEntryStatusSuffix(entry)}";
+        _exportAssetButton.Enabled = true;
+        _revertAssetButton.Visible = entry.IsModified || entry.IsRemoved;
+        _advancedToggle.Enabled = true;
+
+        _exportRawButton.Enabled = true;
+        _importRawButton.Enabled = !entry.IsRemoved;
+        _importJsonButton.Enabled = !entry.IsRemoved;
+        _removeAssetButton.Enabled = !entry.IsRemoved;
+
+        Control? dedicated = null;
+        try
+        {
+            dedicated = LoadDedicatedView(entry);
+        }
+        catch
+        {
+            dedicated = null;
+        }
+        _activeDedicatedPanel = dedicated;
+
+        if (_advancedToggle.Checked || dedicated == null)
+        {
+            ShowContentPanel(_advancedPanel);
+            EnsureCurrentAdvancedTabLoaded();
+        }
+        else
+        {
+            ShowContentPanel(dedicated);
+        }
+    }
+
+    private Control? LoadDedicatedView(AssetEntry entry)
+    {
+        string type = entry.TypeName;
+
+        if (string.Equals(type, "Texture2D", StringComparison.OrdinalIgnoreCase))
+        {
+            _replaceTextureButton.Enabled = !entry.IsRemoved;
+            _texFormatCombo.Enabled = !entry.IsRemoved;
+            if (_service.TryDecodeTexturePng(Document, entry.PathId, out byte[] pngBytes, out int w, out int h, out string fmt))
+            {
+                _currentTexturePng = pngBytes;
+                using var ms = new MemoryStream(pngBytes);
+                SetPictureBoxImage(_texturePictureBox, Image.FromStream(ms));
+                _textureInfoLabel.Text = $"{w} × {h}  •  {fmt}";
+                _exportPngButton.Enabled = true;
+            }
+            else
+            {
+                _currentTexturePng = null;
+                _exportPngButton.Enabled = false;
+                SetPictureBoxImage(_texturePictureBox, null);
+                _textureInfoLabel.Text = (w <= 0 || h <= 0) && !string.IsNullOrEmpty(fmt)
+                    ? $"{w} × {h}  •  {fmt} — Dynamic/empty texture (generated at runtime, e.g. Font Texture; no pixel data in file)"
+                    : !string.IsNullOrEmpty(fmt)
+                        ? $"{w} × {h}  •  {fmt} — Unable to decode (missing .resS or unsupported format)"
+                        : "Unable to decode Texture2D";
+            }
+            return _texturePanel;
+        }
+
+        if (string.Equals(type, "Sprite", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadSprite(_service, Document, entry.PathId, out var spriteInfo, out _) && spriteInfo != null)
+        {
+            _currentSpriteInfo = spriteInfo;
+            _openSpriteTextureButton.Enabled = spriteInfo.TextureFileId == 0 && spriteInfo.TexturePathId != 0;
+            if (spriteInfo.CroppedPngBytes != null)
+            {
+                using var ms = new MemoryStream(spriteInfo.CroppedPngBytes);
+                SetPictureBoxImage(_spritePictureBox, Image.FromStream(ms));
+                _exportSpritePngButton.Enabled = true;
+            }
+            else
+            {
+                SetPictureBoxImage(_spritePictureBox, null);
+                _exportSpritePngButton.Enabled = false;
+            }
+            _spriteInfoLabel.Text = $"{spriteInfo.RectW:0.#} × {spriteInfo.RectH:0.#}  •  PPU: {spriteInfo.PixelsPerUnit:0.##}";
+            return _spritePanel;
+        }
+
+        if (string.Equals(type, "AudioClip", StringComparison.OrdinalIgnoreCase))
+        {
+            _currentAudioWav = null;
+            _currentAudioRaw = null;
+            _replaceAudioButton.Enabled = !entry.IsRemoved;
+
+            bool hasRaw = _service.TryGetAudioRaw(Document, entry.PathId, out byte[] rawAudio, out string rawExt, out string? rawErr);
+            if (hasRaw)
+            {
+                _currentAudioRaw = rawAudio;
+                _currentAudioRawExt = rawExt;
+            }
+            _exportFsbButton.Enabled = hasRaw;
+
+            if (_service.TryDecodeAudioWav(Document, entry.PathId, out byte[] wavBytes, out string? wavErr))
+            {
+                _currentAudioWav = wavBytes;
+                _playAudioButton.Enabled = true;
+                _stopAudioButton.Enabled = true;
+                _exportWavButton.Enabled = true;
+                _audioInfoLabel.Text = $"{entry.Name}  •  PCM WAV ({FormatByteSize((uint)wavBytes.Length)})";
+            }
+            else
+            {
+                _playAudioButton.Enabled = false;
+                _stopAudioButton.Enabled = false;
+                _exportWavButton.Enabled = false;
+                _audioInfoLabel.Text = $"Could not decode audio: {wavErr ?? rawErr ?? "unknown error"}";
+            }
+            return _audioPanel;
+        }
+
+        if (string.Equals(type, "Mesh", StringComparison.OrdinalIgnoreCase))
+        {
+            var meshField = _service.GetAssetBaseField(Document, entry.PathId);
+            string? meshErr = null;
+            if (meshField != null && MeshExportService.TryExtractPreviewData(Document, meshField, out var previewData, out meshErr) && previewData != null)
+            {
+                _meshPreviewControl.SetMesh(previewData);
+                _exportObjButton.Enabled = !entry.IsRemoved;
+                _meshInfoLabel.Text = $"Verts: {previewData.Vertices.Length:N0}  •  Tris: {previewData.TriangleIndices.Length / 3:N0}";
+            }
+            else
+            {
+                _meshPreviewControl.SetMesh(null);
+                _exportObjButton.Enabled = false;
+                _meshInfoLabel.Text = $"Cannot preview mesh: {meshErr ?? "no schema"}";
+            }
+            return _meshPanel;
+        }
+
+        if (string.Equals(type, "Material", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadMaterial(_service, Document, entry.PathId, out var matInfo) && matInfo != null)
+        {
+            PopulateMaterialPanel(matInfo, !entry.IsRemoved);
+            return _materialPanel;
+        }
+
+        if (string.Equals(type, "AnimationClip", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadAnimationClip(_service, Document, entry.PathId, out var animInfo) && animInfo != null)
+        {
+            PopulateAnimationPanel(animInfo, !entry.IsRemoved);
+            return _animPanel;
+        }
+
+        if (string.Equals(type, "GameObject", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadGameObject(_service, Document, entry.PathId, out var goInfo) && goInfo != null)
+        {
+            PopulateGameObjectPanel(entry.PathId, goInfo, !entry.IsRemoved);
+            return _gameObjectPanel;
+        }
+
+        if ((string.Equals(type, "Transform", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(type, "RectTransform", StringComparison.OrdinalIgnoreCase)) &&
+            AssetObjectService.TryReadTransform(_service, Document, entry.PathId, out var trInfo) && trInfo != null)
+        {
+            PopulateTransformPanel(trInfo, !entry.IsRemoved);
+            return _transformPanel;
+        }
+
+        if (string.Equals(type, "Shader", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadShader(_service, Document, entry.PathId, out var shaderInfo) && shaderInfo != null)
+        {
+            _shaderSummaryBox.Text = shaderInfo.SummaryText;
+            return _shaderPanel;
+        }
+
+        if (string.Equals(type, "Font", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadFont(_service, Document, entry.PathId, out var fontInfo, out byte[] fontBytes) && fontInfo != null)
+        {
+            _currentFontInfo = fontInfo;
+            _currentFontBytes = fontBytes;
+            _fontInfoLabel.Text = fontInfo.HasFontData
+                ? $"{fontInfo.Name}  •  Size: {fontInfo.FontSize}  •  Embedded: {FormatByteSize((uint)fontInfo.FontDataLength)} ({fontInfo.Extension})"
+                : $"{fontInfo.Name}  •  Size: {fontInfo.FontSize}  •  No embedded font bytes";
+            _fontExportBtn.Enabled = fontInfo.HasFontData;
+            _fontReplaceBtn.Enabled = !entry.IsRemoved;
+            return _fontPanel;
+        }
+
+        if (string.Equals(type, "VideoClip", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadVideoClip(_service, Document, entry.PathId, out var vidInfo, out byte[] vidBytes, out string? vidErr) && vidInfo != null)
+        {
+            _currentVideoInfo = vidInfo;
+            _currentVideoBytes = vidBytes;
+            bool hasVideo = vidBytes.Length > 0;
+            _videoInfoLabel.Text = hasVideo
+                ? $"{vidInfo.Name}  •  {vidInfo.Width} × {vidInfo.Height}  •  {vidInfo.FrameRate:0.##} fps  •  {FormatByteSize((uint)vidBytes.Length)} ({vidInfo.Extension})\nSource: {vidInfo.OriginalPath}"
+                : $"{vidInfo.Name}  •  {vidInfo.Width} × {vidInfo.Height}  •  {vidErr ?? "No video data"}";
+            _videoPlayBtn.Enabled = hasVideo;
+            _videoExportBtn.Enabled = hasVideo;
+            _videoReplaceBtn.Enabled = !entry.IsRemoved;
+            return _videoPanel;
+        }
+
+        if (string.Equals(type, "ParticleSystem", StringComparison.OrdinalIgnoreCase) &&
+            AssetObjectService.TryReadParticleSystem(_service, Document, entry.PathId, out var psInfo) && psInfo != null)
+        {
+            _particlePreviewControl.SetParticleSystem(psInfo);
+            _particleInfoLabel.Text = $"Life: {psInfo.StartLifetime:0.##}s  •  Speed: {psInfo.StartSpeed:0.##}  •  Size: {psInfo.StartSize:0.##}  •  Rate: {psInfo.RateOverTime:0.#}/s";
+            return _particlePanel;
+        }
+
+        if (_service.TryGetTextAssetContent(Document, entry.PathId, out string scriptText))
+        {
+            const int maxTextDisplayChars = 512_000;
+            bool truncated = scriptText.Length > maxTextDisplayChars;
+            _textEditorBox.Text = truncated
+                ? $"[Preview truncated to {maxTextDisplayChars:N0} of {scriptText.Length:N0} chars — use Export/Import .txt... for full file]\r\n\r\n" + scriptText[..maxTextDisplayChars]
+                : scriptText;
+            _textEditorBox.Enabled = !entry.IsRemoved && !truncated;
+            _applyTextButton.Enabled = !entry.IsRemoved && !truncated;
+            _exportTextButton.Enabled = true;
+            _importTextButton.Enabled = !entry.IsRemoved;
+            return _textPanel;
+        }
+
+        return null;
+    }
+
+    private void PopulateMaterialPanel(MaterialInfo mat, bool editable)
+    {
+        _matKeywordsBox.Text = mat.ShaderKeywords;
+        _matKeywordsBox.Enabled = editable;
+        _matApplyButton.Enabled = editable;
+
+        _matTexturesList.BeginUpdate();
+        try
+        {
+            _matTexturesList.Items.Clear();
+            foreach (var tex in mat.Textures)
+            {
+                var item = new ListViewItem(tex.SlotName);
+                item.SubItems.Add(tex.ResolvedName);
+                item.Tag = tex;
+                _matTexturesList.Items.Add(item);
+            }
+        }
+        finally
+        {
+            _matTexturesList.EndUpdate();
+        }
+        _matOpenTextureButton.Enabled = false;
+
+        _matColorEdits.Clear();
+        _matColorsFlow.Controls.Clear();
+        foreach (var col in mat.Colors)
+        {
+            _matColorEdits[col.Name] = (col.R, col.G, col.B, col.A);
+            var btn = new Button
+            {
+                Text = col.Name,
+                AutoSize = true,
+                Padding = new Padding(6, 3, 6, 3),
+                BackColor = ColorFromFloats(col.R, col.G, col.B),
+                ForeColor = (0.299f * col.R + 0.587f * col.G + 0.114f * col.B) > 0.55f ? Color.Black : Color.White,
+                Enabled = editable
+            };
+            string colorName = col.Name;
+            btn.Click += (_, _) =>
+            {
+                var cur = _matColorEdits[colorName];
+                using var cd = new ColorDialog { Color = ColorFromFloats(cur.R, cur.G, cur.B), FullOpen = true };
+                if (cd.ShowDialog(this) != DialogResult.OK) return;
+                float r = cd.Color.R / 255f;
+                float g = cd.Color.G / 255f;
+                float b = cd.Color.B / 255f;
+                _matColorEdits[colorName] = (r, g, b, cur.A);
+                btn.BackColor = cd.Color;
+                btn.ForeColor = (0.299f * r + 0.587f * g + 0.114f * b) > 0.55f ? Color.Black : Color.White;
+            };
+            _matColorsFlow.Controls.Add(btn);
+        }
+
+        _matFloatsGrid.Rows.Clear();
+        _matFloatsGrid.ReadOnly = !editable;
+        foreach (var fl in mat.Floats)
+        {
+            _matFloatsGrid.Rows.Add(fl.Name, fl.Value.ToString("G9", CultureInfo.InvariantCulture));
+        }
+    }
+
+    private void PopulateAnimationPanel(AnimationClipInfo anim, bool editable)
+    {
+        _currentAnimJson = anim.SummaryJson;
+        _animSummaryLabel.Text =
+            $"Duration: {anim.Duration:F3} s   •   Legacy: {anim.Legacy}   •   Compressed: {anim.Compressed}\n" +
+            $"Curves — Rot: {anim.RotationCurves}  |  Euler: {anim.EulerCurves}  |  Pos: {anim.PositionCurves}  |  Scale: {anim.ScaleCurves}  |  Float: {anim.FloatCurves}  |  PPtr: {anim.PPtrCurves}  |  Events: {anim.EventCount}";
+        _animSampleRateBox.Text = anim.SampleRate.ToString("G9", CultureInfo.InvariantCulture);
+        _animWrapModeBox.Text = anim.WrapMode.ToString(CultureInfo.InvariantCulture);
+        _animLoopCheck.Checked = anim.LoopTime;
+
+        _animSampleRateBox.Enabled = editable;
+        _animWrapModeBox.Enabled = editable;
+        _animLoopCheck.Enabled = editable;
+        _animApplyButton.Enabled = editable;
+    }
+
+    private void PopulateGameObjectPanel(long goPathId, GameObjectInfo go, bool editable)
+    {
+        _goNameBox.Text = go.Name;
+        _goActiveCheck.Checked = go.IsActive;
+        _goLayerBox.Text = go.Layer.ToString(CultureInfo.InvariantCulture);
+        _goTagBox.Text = go.Tag.ToString(CultureInfo.InvariantCulture);
+
+        _goNameBox.Enabled = editable;
+        _goActiveCheck.Enabled = editable;
+        _goLayerBox.Enabled = editable;
+        _goTagBox.Enabled = editable;
+        _goApplyButton.Enabled = editable;
+
+        _goComponentsList.BeginUpdate();
+        try
+        {
+            _goComponentsList.Items.Clear();
+            foreach (var c in go.Components)
+            {
+                var item = new ListViewItem(c.TypeName);
+                item.SubItems.Add(c.FileId == 0 ? c.PathId.ToString(CultureInfo.InvariantCulture) : $"Ext({c.FileId}):{c.PathId}");
+                item.Tag = c;
+                _goComponentsList.Items.Add(item);
+            }
+        }
+        finally
+        {
+            _goComponentsList.EndUpdate();
+        }
+        _goOpenComponentButton.Enabled = false;
+        LoadGameObjectVisualPreview(goPathId);
+    }
+
+    private void LoadGameObjectVisualPreview(long rootGoPathId)
+    {
+        _goPreviewMesh.SetMesh(null);
+        _goPreviewMesh.Visible = false;
+        SetPictureBoxImage(_goPreviewPicture, null);
+        _goPreviewPicture.Visible = false;
+        _goPreviewParticle.SetParticleSystem(null);
+        _goPreviewParticle.Visible = false;
+        _goPreviewEmptyLabel.Visible = true;
+        _goPreviewInfoLabel.Text = "Preview:";
+
+        var visited = new HashSet<long>();
+        var queue = new Queue<(long GoId, System.Numerics.Matrix4x4 WorldMat)>();
+        queue.Enqueue((rootGoPathId, System.Numerics.Matrix4x4.Identity));
+
+        var meshCache = new Dictionary<(Core.Models.OpenAssetsDocument Doc, long PathId), MeshPreviewData?>();
+        var texPngCache = new Dictionary<(Core.Models.OpenAssetsDocument Doc, long PathId), byte[]?>();
+        var collectedParts = new List<(MeshPreviewData Mesh, bool IsStaticBatch, System.Numerics.Matrix4x4 WorldMat, List<byte[]?> Textures)>();
+        (Core.Models.OpenAssetsDocument Doc, long PathId, string Source)? foundSprite = null;
+        long foundParticleSystemId = 0;
+        int totalTrisCollected = 0;
+        int steps = 0;
+
+        while (queue.Count > 0 && steps++ < 512 && collectedParts.Count < 160 && totalTrisCollected < 150_000)
+        {
+            var (goId, parentMat) = queue.Dequeue();
+            if (!visited.Add(goId))
+                continue;
+
+            var goField = _service.GetAssetBaseField(Document, goId);
+            if (goField == null)
+                continue;
+
+            var compArray = goField["m_Component"]["Array"];
+            if (compArray.IsDummy || compArray.Children == null)
+                continue;
+
+            long transformId = 0;
+            AssetsTools.NET.AssetTypeValueField? meshCompField = null;
+            AssetsTools.NET.AssetTypeValueField? rendererCompField = null;
+            foreach (var item in compArray.Children)
+            {
+                var pptr = item["component"];
+                if (pptr["m_FileID"].AsInt != 0)
+                    continue;
+                long compId = pptr["m_PathID"].AsLong;
+                if (compId == 0)
+                    continue;
+
+                var compField = _service.GetAssetBaseField(Document, compId);
+                if (compField == null)
+                    continue;
+
+                string compType = compField.TypeName;
+                if (compType is "Transform" or "RectTransform")
+                {
+                    transformId = compId;
+                }
+                else if (compType == "MeshFilter")
+                {
+                    meshCompField = compField;
+                }
+                else if (compType == "MeshRenderer")
+                {
+                    rendererCompField = compField;
+                }
+                else if (compType == "SkinnedMeshRenderer")
+                {
+                    meshCompField = compField;
+                    rendererCompField = compField;
+                }
+                else if (foundParticleSystemId == 0 && compType == "ParticleSystem")
+                {
+                    foundParticleSystemId = compId;
+                }
+                else if (foundSprite == null && compType == "SpriteRenderer")
+                {
+                    int sFileId = compField["m_Sprite"]["m_FileID"].AsInt;
+                    long sPathId = compField["m_Sprite"]["m_PathID"].AsLong;
+                    if (sPathId != 0)
+                    {
+                        var sprDoc = Document;
+                        if (sFileId == 0 || (_service.TryResolveExternalDocument(Document, sFileId, out sprDoc) && sprDoc != null))
+                            foundSprite = (sprDoc!, sPathId, "SpriteRenderer");
+                    }
+                }
+            }
+
+            var localMat = System.Numerics.Matrix4x4.Identity;
+            AssetsTools.NET.AssetTypeValueField? trField = null;
+            if (transformId != 0)
+            {
+                trField = _service.GetAssetBaseField(Document, transformId);
+                if (trField != null && goId != rootGoPathId)
+                    localMat = ReadTransformMatrix(trField);
+            }
+            var curWorldMat = localMat * parentMat;
+
+            if (meshCompField != null)
+            {
+                int mFileId = meshCompField["m_Mesh"]["m_FileID"].AsInt;
+                long mPathId = meshCompField["m_Mesh"]["m_PathID"].AsLong;
+                if (mPathId != 0)
+                {
+                    var meshDoc = Document;
+                    if (mFileId == 0 || (_service.TryResolveExternalDocument(Document, mFileId, out meshDoc) && meshDoc != null))
+                    {
+                        var cacheKey = (meshDoc!, mPathId);
+                        if (!meshCache.TryGetValue(cacheKey, out var baseMesh))
+                        {
+                            var meshField = _service.GetAssetBaseField(meshDoc!, mPathId);
+                            if (meshField != null && MeshExportService.TryExtractPreviewData(meshDoc!, meshField, out var extracted, out _))
+                                baseMesh = extracted;
+                            meshCache[cacheKey] = baseMesh;
+                        }
+
+                        if (baseMesh != null)
+                        {
+                            bool isStaticBatch = IsStaticBatchRenderer(rendererCompField);
+                            var sliced = SliceStaticBatchIfNeeded(baseMesh, rendererCompField);
+                            var texList = TryExtractMaterialTexturesPng(rendererCompField, texPngCache);
+                            totalTrisCollected += sliced.TriangleIndices.Length / 3;
+                            collectedParts.Add((sliced, isStaticBatch, curWorldMat, texList));
+                        }
+                    }
+                }
+            }
+
+            if (trField != null)
+            {
+                var childrenArr = trField["m_Children"]["Array"];
+                if (!childrenArr.IsDummy && childrenArr.Children != null)
+                {
+                    foreach (var ch in childrenArr.Children)
+                    {
+                        if (ch["m_FileID"].AsInt != 0) continue;
+                        long chTrId = ch["m_PathID"].AsLong;
+                        if (chTrId == 0) continue;
+                        var chTrField = _service.GetAssetBaseField(Document, chTrId);
+                        if (chTrField != null && chTrField["m_GameObject"]["m_FileID"].AsInt == 0)
+                        {
+                            long chGoId = chTrField["m_GameObject"]["m_PathID"].AsLong;
+                            if (chGoId != 0 && !visited.Contains(chGoId))
+                                queue.Enqueue((chGoId, curWorldMat));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (collectedParts.Count > 0)
+        {
+            var (mergedMesh, mergedTexs) = MergeCollectedMeshParts(collectedParts);
+            _goPreviewEmptyLabel.Visible = false;
+            _goPreviewMesh.SetMesh(mergedMesh, mergedTexs);
+            _goPreviewMesh.Visible = true;
+            string texSuffix = mergedTexs.Any(t => t != null) ? "  •  Textured" : string.Empty;
+            string partSuffix = collectedParts.Count > 1 ? $" ({collectedParts.Count} parts)" : string.Empty;
+            _goPreviewInfoLabel.Text = $"3D Mesh: {mergedMesh.Name}{partSuffix} ({mergedMesh.Vertices.Length:N0}v, {mergedMesh.TriangleIndices.Length / 3:N0}t{texSuffix})";
+            return;
+        }
+
+        if (foundSprite.HasValue &&
+            AssetObjectService.TryReadSprite(_service, foundSprite.Value.Doc, foundSprite.Value.PathId, out var spriteInfo, out _) &&
+            spriteInfo?.CroppedPngBytes is { Length: > 0 } pngBytes)
+        {
+            using var ms = new MemoryStream(pngBytes);
+            SetPictureBoxImage(_goPreviewPicture, Image.FromStream(ms));
+            _goPreviewEmptyLabel.Visible = false;
+            _goPreviewPicture.Visible = true;
+            _goPreviewInfoLabel.Text = $"Sprite ({foundSprite.Value.Source}): {spriteInfo.Name}  •  {spriteInfo.RectW:0.#}×{spriteInfo.RectH:0.#}";
+            return;
+        }
+
+        if (foundParticleSystemId != 0 &&
+            AssetObjectService.TryReadParticleSystem(_service, Document, foundParticleSystemId, out var psInfo) && psInfo != null)
+        {
+            _goPreviewEmptyLabel.Visible = false;
+            _goPreviewParticle.Visible = true;
+            _goPreviewParticle.SetParticleSystem(psInfo);
+            _goPreviewInfoLabel.Text = $"ParticleSystem: {psInfo.Name}  •  Rate: {psInfo.RateOverTime:0.#}/s, Life: {psInfo.StartLifetime:0.##}s";
+        }
+    }
+
+    private static bool IsStaticBatchRenderer(AssetsTools.NET.AssetTypeValueField? rendererField)
+    {
+        if (rendererField == null)
+            return false;
+        var batchInfo = rendererField["m_StaticBatchInfo"];
+        return !batchInfo.IsDummy && batchInfo["subMeshCount"].AsInt > 0;
+    }
+
+    private static System.Numerics.Matrix4x4 ReadTransformMatrix(AssetsTools.NET.AssetTypeValueField trField)
+    {
+        var pos = trField["m_LocalPosition"];
+        var rot = trField["m_LocalRotation"];
+        var scl = trField["m_LocalScale"];
+
+        // MeshExportService negates X for right-handed preview, so mirror translation & quaternion X/W accordingly
+        var t = pos.IsDummy
+            ? System.Numerics.Vector3.Zero
+            : new System.Numerics.Vector3(-pos["x"].AsFloat, pos["y"].AsFloat, pos["z"].AsFloat);
+        var q = rot.IsDummy
+            ? System.Numerics.Quaternion.Identity
+            : System.Numerics.Quaternion.Normalize(new System.Numerics.Quaternion(rot["x"].AsFloat, -rot["y"].AsFloat, -rot["z"].AsFloat, rot["w"].AsFloat));
+        var s = scl.IsDummy
+            ? System.Numerics.Vector3.One
+            : new System.Numerics.Vector3(scl["x"].AsFloat, scl["y"].AsFloat, scl["z"].AsFloat);
+
+        return System.Numerics.Matrix4x4.CreateScale(s)
+             * System.Numerics.Matrix4x4.CreateFromQuaternion(q)
+             * System.Numerics.Matrix4x4.CreateTranslation(t);
+    }
+
+    private static (MeshPreviewData Mesh, List<byte[]?> Textures) MergeCollectedMeshParts(
+        List<(MeshPreviewData Mesh, bool IsStaticBatch, System.Numerics.Matrix4x4 WorldMat, List<byte[]?> Textures)> parts)
+    {
+        if (parts.Count == 1)
+            return (parts[0].Mesh, parts[0].Textures);
+
+        var firstVerts = parts[0].Mesh.Vertices;
+        bool allShareCombinedBuffer = parts.All(p => p.IsStaticBatch && ReferenceEquals(p.Mesh.Vertices, firstVerts));
+
+        if (allShareCombinedBuffer)
+        {
+            var combinedTris = new List<int>();
+            var combinedStarts = new List<int>();
+            var combinedTexs = new List<byte[]?>();
+
+            foreach (var part in parts)
+            {
+                var m = part.Mesh;
+                var starts = m.SubMeshTriangleStarts.Length > 0 ? m.SubMeshTriangleStarts : new[] { 0 };
+                for (int s = 0; s < starts.Length; s++)
+                {
+                    combinedStarts.Add(combinedTris.Count + starts[s]);
+                    byte[]? tex = s < part.Textures.Count
+                        ? part.Textures[s]
+                        : (part.Textures.Count > 0 ? part.Textures[^1] : null);
+                    combinedTexs.Add(tex);
+                }
+                combinedTris.AddRange(m.TriangleIndices);
+            }
+
+            return (new MeshPreviewData
+            {
+                Name = parts[0].Mesh.Name,
+                Vertices = firstVerts,
+                TriangleIndices = combinedTris.ToArray(),
+                SubMeshTriangleStarts = combinedStarts.ToArray(),
+                Uv0 = parts[0].Mesh.Uv0,
+                SubMeshCount = combinedStarts.Count
+            }, combinedTexs);
+        }
+
+        var mergedVerts = new List<System.Numerics.Vector3>();
+        var mergedUvs = new List<System.Numerics.Vector2>();
+        var mergedTris = new List<int>();
+        var mergedStarts = new List<int>();
+        var mergedTexs = new List<byte[]?>();
+
+        foreach (var part in parts)
+        {
+            var m = part.Mesh;
+            int vertBase = mergedVerts.Count;
+            if (part.IsStaticBatch || part.WorldMat.IsIdentity)
+            {
+                mergedVerts.AddRange(m.Vertices);
+            }
+            else
+            {
+                foreach (var v in m.Vertices)
+                    mergedVerts.Add(System.Numerics.Vector3.Transform(v, part.WorldMat));
+            }
+
+            if (m.Uv0 != null && m.Uv0.Length == m.Vertices.Length)
+                mergedUvs.AddRange(m.Uv0);
+            else
+                mergedUvs.AddRange(Enumerable.Repeat(System.Numerics.Vector2.Zero, m.Vertices.Length));
+
+            var starts = m.SubMeshTriangleStarts.Length > 0 ? m.SubMeshTriangleStarts : new[] { 0 };
+            for (int s = 0; s < starts.Length; s++)
+            {
+                mergedStarts.Add(mergedTris.Count + starts[s]);
+                byte[]? tex = s < part.Textures.Count
+                    ? part.Textures[s]
+                    : (part.Textures.Count > 0 ? part.Textures[^1] : null);
+                mergedTexs.Add(tex);
+            }
+
+            foreach (int idx in m.TriangleIndices)
+                mergedTris.Add(vertBase + idx);
+        }
+
+        return (new MeshPreviewData
+        {
+            Name = parts[0].Mesh.Name,
+            Vertices = mergedVerts.ToArray(),
+            TriangleIndices = mergedTris.ToArray(),
+            SubMeshTriangleStarts = mergedStarts.ToArray(),
+            Uv0 = mergedUvs.ToArray(),
+            SubMeshCount = mergedStarts.Count
+        }, mergedTexs);
+    }
+
+    private static MeshPreviewData SliceStaticBatchIfNeeded(MeshPreviewData meshData, AssetsTools.NET.AssetTypeValueField? rendererField)
+    {
+        if (rendererField == null)
+            return meshData;
+
+        var batchInfo = rendererField["m_StaticBatchInfo"];
+        if (batchInfo.IsDummy)
+            return meshData;
+
+        int firstSub = batchInfo["firstSubMesh"].AsInt;
+        int subCount = batchInfo["subMeshCount"].AsInt;
+        var starts = meshData.SubMeshTriangleStarts;
+        if (subCount <= 0 || starts.Length == 0 || firstSub < 0 || firstSub >= starts.Length)
+            return meshData;
+
+        int startIdx = starts[firstSub];
+        int endSub = firstSub + subCount;
+        int endIdx = endSub < starts.Length ? starts[endSub] : meshData.TriangleIndices.Length;
+        int len = Math.Max(0, endIdx - startIdx);
+        if (len == 0 || (startIdx == 0 && len == meshData.TriangleIndices.Length))
+            return meshData;
+
+        var slicedTris = new int[len];
+        Array.Copy(meshData.TriangleIndices, startIdx, slicedTris, 0, len);
+        var slicedStarts = new int[Math.Min(subCount, starts.Length - firstSub)];
+        for (int i = 0; i < slicedStarts.Length; i++)
+            slicedStarts[i] = starts[firstSub + i] - startIdx;
+
+        return new MeshPreviewData
+        {
+            Name = meshData.Name,
+            Vertices = meshData.Vertices,
+            TriangleIndices = slicedTris,
+            SubMeshTriangleStarts = slicedStarts,
+            Uv0 = meshData.Uv0,
+            SubMeshCount = slicedStarts.Length
+        };
+    }
+
+    private List<byte[]?> TryExtractMaterialTexturesPng(
+        AssetsTools.NET.AssetTypeValueField? rendererField,
+        Dictionary<(Core.Models.OpenAssetsDocument Doc, long PathId), byte[]?> texCache)
+    {
+        var result = new List<byte[]?>();
+        if (rendererField == null)
+            return result;
+
+        var mats = rendererField["m_Materials"]["Array"];
+        if (mats.IsDummy || mats.Children == null || mats.Children.Count == 0)
+            return result;
+
+        foreach (var matPtr in mats.Children)
+        {
+            byte[]? pngForSlot = null;
+            int matFileId = matPtr["m_FileID"].AsInt;
+            long matPathId = matPtr["m_PathID"].AsLong;
+            if (matPathId != 0)
+            {
+                var matDoc = Document;
+                if (matFileId == 0 || (_service.TryResolveExternalDocument(Document, matFileId, out matDoc) && matDoc != null))
+                {
+                    if (AssetObjectService.TryReadMaterial(_service, matDoc!, matPathId, out var matInfo) && matInfo != null)
+                    {
+                        var texSlot = matInfo.Textures.FirstOrDefault(t =>
+                            t.PathId != 0 &&
+                            t.SlotName is "_MainTex" or "_BaseMap" or "_Albedo" or "_BaseColorMap" or "_ColorMap" or "_Diffuse" or "_Texture")
+                            ?? matInfo.Textures.FirstOrDefault(t => t.PathId != 0);
+
+                        if (texSlot != null)
+                        {
+                            var texDoc = matDoc!;
+                            if (texSlot.FileId == 0 || (_service.TryResolveExternalDocument(matDoc!, texSlot.FileId, out texDoc) && texDoc != null))
+                            {
+                                var texKey = (texDoc!, texSlot.PathId);
+                                if (!texCache.TryGetValue(texKey, out pngForSlot))
+                                {
+                                    if (!_service.TryDecodeTexturePng(texDoc!, texSlot.PathId, out byte[] png, out _, out _, out _))
+                                        png = null!;
+                                    pngForSlot = png;
+                                    texCache[texKey] = pngForSlot;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            result.Add(pngForSlot);
+        }
+
+        return result;
+    }
+
+    private void PopulateTransformPanel(TransformInfo tr, bool editable)
+    {
+        _currentTransformGoPathId = tr.GameObjectFileId == 0 ? tr.GameObjectPathId : 0;
+        _trOpenGoButton.Enabled = _currentTransformGoPathId != 0;
+        _trInfoLabel.Text = $"GameObject: {tr.GameObjectName}   •   Children: {tr.ChildCount}";
+
+        _trPosBoxes[0].Text = tr.PosX.ToString("G9", CultureInfo.InvariantCulture);
+        _trPosBoxes[1].Text = tr.PosY.ToString("G9", CultureInfo.InvariantCulture);
+        _trPosBoxes[2].Text = tr.PosZ.ToString("G9", CultureInfo.InvariantCulture);
+
+        _trRotBoxes[0].Text = tr.RotX.ToString("G9", CultureInfo.InvariantCulture);
+        _trRotBoxes[1].Text = tr.RotY.ToString("G9", CultureInfo.InvariantCulture);
+        _trRotBoxes[2].Text = tr.RotZ.ToString("G9", CultureInfo.InvariantCulture);
+        _trRotBoxes[3].Text = tr.RotW.ToString("G9", CultureInfo.InvariantCulture);
+
+        _trScaleBoxes[0].Text = tr.ScaleX.ToString("G9", CultureInfo.InvariantCulture);
+        _trScaleBoxes[1].Text = tr.ScaleY.ToString("G9", CultureInfo.InvariantCulture);
+        _trScaleBoxes[2].Text = tr.ScaleZ.ToString("G9", CultureInfo.InvariantCulture);
+
+        foreach (var b in _trPosBoxes) b.Enabled = editable;
+        foreach (var b in _trRotBoxes) b.Enabled = editable;
+        foreach (var b in _trScaleBoxes) b.Enabled = editable;
+        _trApplyButton.Enabled = editable;
+    }
+
+    private void OnAdvancedToggleChanged()
+    {
+        if (_selectedEntry == null)
+        {
+            ShowContentPanel(_emptySelectionPanel);
+            return;
+        }
+
+        if (_advancedToggle.Checked || _activeDedicatedPanel == null)
+        {
+            ShowContentPanel(_advancedPanel);
+            EnsureCurrentAdvancedTabLoaded();
+        }
+        else
+        {
+            ShowContentPanel(_activeDedicatedPanel);
+        }
+    }
+
+    private void ShowContentPanel(Control activePanel)
+    {
+        foreach (Control c in _contentHost.Controls)
+            c.Visible = ReferenceEquals(c, activePanel);
+    }
+
+    private void EnsureCurrentAdvancedTabLoaded()
+    {
+        if (_selectedEntry == null || !_advancedPanel.Visible)
+            return;
+
+        if (_advancedTabs.SelectedTab == _propsTab && !_propsLoadedForCurrent)
+        {
+            LoadPropertyTree(_selectedEntry);
+            _propsLoadedForCurrent = true;
+        }
+        else if (_advancedTabs.SelectedTab == _hexTab && !_hexLoadedForCurrent)
+        {
+            RefreshHexView(_selectedEntry);
+            _hexLoadedForCurrent = true;
+        }
+    }
+
+    private void LoadPropertyTree(AssetEntry entry)
+    {
+        _selectedPropertyNode = null;
+        _selectedArrayNode = null;
+        _selectedArrayElementIndex = -1;
+        _selectedPptrTarget = null;
+        _selectedFieldLabel.Text = "Field: (select a value)";
+        _fieldValueBox.Text = string.Empty;
+        _fieldValueBox.Enabled = false;
+        _applyFieldButton.Enabled = false;
+        _addArrayItemButton.Enabled = false;
+        _removeArrayItemButton.Enabled = false;
+        _jumpPptrButton.Enabled = false;
+
+        _propertyTree.BeginUpdate();
+        try
+        {
+            _propertyTree.Nodes.Clear();
+            var baseField = _service.GetAssetBaseField(Document, entry.PathId);
+            if (baseField != null)
+            {
+                _schemaNoticeLabel.Visible = false;
+                var rootNode = _service.BuildPropertyTree(baseField);
+                var tvRoot = BuildTreeNode(rootNode);
+                _propertyTree.Nodes.Add(tvRoot);
+                tvRoot.Expand();
+                foreach (TreeNode child in tvRoot.Nodes)
+                {
+                    if (child.Nodes.Count <= 8)
+                        child.Expand();
+                }
+
+                if (_pendingPropertyPath != null)
+                {
+                    int[] restorePath = _pendingPropertyPath;
+                    _pendingPropertyPath = null;
+                    TreeNode? targetNode = tvRoot;
+                    foreach (int idx in restorePath)
+                    {
+                        if (targetNode == null || idx < 0 || idx >= targetNode.Nodes.Count)
+                        {
+                            targetNode = null;
+                            break;
+                        }
+                        targetNode.Expand();
+                        targetNode = targetNode.Nodes[idx];
+                    }
+                    if (targetNode != null)
+                    {
+                        targetNode.Expand();
+                        _propertyTree.SelectedNode = targetNode;
+                        targetNode.EnsureVisible();
+                    }
+                }
+            }
+            else
+            {
+                _schemaNoticeLabel.Text = Document.HasTypeTree
+                    ? "Could not deserialize TypeTree. Use Raw Hex to inspect or replace bytes."
+                    : "TypeTree is stripped and no matching ClassData (.tpk) schema was found. Use Raw Hex.";
+                _schemaNoticeLabel.Visible = true;
+            }
+        }
+        finally
+        {
+            _propertyTree.EndUpdate();
+        }
+    }
+
+    private void RefreshHexView(AssetEntry entry)
+    {
+        try
+        {
+            byte[] raw = _service.GetAssetRawBytes(Document, entry.PathId);
+            const int maxHexBytes = 65_536;
+            if (raw.Length > maxHexBytes)
+            {
+                _hexBox.Text = $"// Showing first {maxHexBytes:N0} bytes of {FormatByteSize((uint)raw.Length)} ({raw.Length:N0} bytes). Use 'Export .bin...' for full data.\r\n\r\n"
+                    + HexFormatter.Format(raw.AsSpan(0, maxHexBytes).ToArray());
+            }
+            else
+            {
+                _hexBox.Text = HexFormatter.Format(raw);
+            }
+        }
+        catch (Exception ex)
+        {
+            _hexBox.Text = $"Failed to read raw bytes: {ex.Message}";
+        }
+    }
+
+    private static void SetPictureBoxImage(PictureBox box, Image? newImage)
+    {
+        var old = box.Image;
+        box.Image = newImage;
+        old?.Dispose();
+    }
+
+    private static Color ColorFromFloats(float r, float g, float b) =>
+        Color.FromArgb(
+            Math.Clamp((int)Math.Round(r * 255f), 0, 255),
+            Math.Clamp((int)Math.Round(g * 255f), 0, 255),
+            Math.Clamp((int)Math.Round(b * 255f), 0, 255));
+
+    private static TreeNode BuildTreeNode(AssetPropertyNode model)
+    {
+        string text = model.IsPrimitiveEditable
+            ? $"{model.FieldName} ({model.TypeName}) = {model.DisplayValue}"
+            : $"{model.FieldName} : {model.TypeName} {model.DisplayValue}";
+
+        var tn = new TreeNode(text) { Tag = model };
+        foreach (var child in model.Children)
+            tn.Nodes.Add(BuildTreeNode(child));
+
+        return tn;
+    }
+
+    private void OnPropertyNodeSelected(TreeNode? treeNode)
+    {
+        if (TryExtractPptrFromTreeNode(treeNode, out int pptrFileId, out long pptrPathId))
+        {
+            _selectedPptrTarget = (pptrFileId, pptrPathId);
+            _jumpPptrButton.Enabled = true;
+        }
+        else
+        {
+            _selectedPptrTarget = null;
+            _jumpPptrButton.Enabled = false;
+        }
+
+        if (treeNode?.Tag is not AssetPropertyNode prop || _selectedEntry?.IsRemoved == true)
+        {
+            _selectedPropertyNode = null;
+            _selectedArrayNode = null;
+            _selectedArrayElementIndex = -1;
+            _selectedFieldLabel.Text = "Field: (select a value)";
+            _fieldValueBox.Text = string.Empty;
+            _fieldValueBox.Enabled = false;
+            _applyFieldButton.Enabled = false;
+            _addArrayItemButton.Enabled = false;
+            _removeArrayItemButton.Enabled = false;
+            return;
+        }
+
+        if (prop.IsArray)
+        {
+            _selectedPropertyNode = null;
+            _selectedArrayNode = prop;
+            _selectedArrayElementIndex = -1;
+            _selectedFieldLabel.Text = $"{prop.FieldName} (new item):";
+            _fieldValueBox.Text = string.Empty;
+            _fieldValueBox.Enabled = true;
+            _applyFieldButton.Enabled = false;
+            _addArrayItemButton.Enabled = true;
+            _removeArrayItemButton.Enabled = false;
+            return;
+        }
+
+        if (treeNode.Parent?.Tag is AssetPropertyNode parentProp && parentProp.IsArray)
+        {
+            _selectedArrayNode = parentProp;
+            _selectedArrayElementIndex = treeNode.Index;
+            _addArrayItemButton.Enabled = true;
+            _removeArrayItemButton.Enabled = true;
+        }
+        else
+        {
+            _selectedArrayNode = null;
+            _selectedArrayElementIndex = -1;
+            _addArrayItemButton.Enabled = false;
+            _removeArrayItemButton.Enabled = false;
+        }
+
+        if (!prop.IsPrimitiveEditable)
+        {
+            _selectedPropertyNode = null;
+            _selectedFieldLabel.Text = "Field: (select a value)";
+            _fieldValueBox.Text = string.Empty;
+            _fieldValueBox.Enabled = false;
+            _applyFieldButton.Enabled = false;
+            return;
+        }
+
+        _selectedPropertyNode = prop;
+        _selectedFieldLabel.Text = $"{prop.FieldName} ({prop.TypeName}):";
+        _fieldValueBox.Text = prop.EditableValue ?? string.Empty;
+        _fieldValueBox.Enabled = true;
+        _applyFieldButton.Enabled = true;
+    }
+
+    private static bool TryExtractPptrFromTreeNode(TreeNode? treeNode, out int fileId, out long pathId)
+    {
+        fileId = 0;
+        pathId = 0;
+        if (treeNode?.Tag is not AssetPropertyNode prop)
+            return false;
+
+        AssetPropertyNode? pptrNode = null;
+        if (prop.Children.Any(c => c.FieldName == "m_FileID") &&
+            prop.Children.Any(c => c.FieldName == "m_PathID"))
+        {
+            pptrNode = prop;
+        }
+        else if ((prop.FieldName == "m_FileID" || prop.FieldName == "m_PathID") &&
+                 treeNode.Parent?.Tag is AssetPropertyNode parent &&
+                 parent.Children.Any(c => c.FieldName == "m_FileID") &&
+                 parent.Children.Any(c => c.FieldName == "m_PathID"))
+        {
+            pptrNode = parent;
+        }
+
+        if (pptrNode == null)
+            return false;
+
+        var fNode = pptrNode.Children.First(c => c.FieldName == "m_FileID");
+        var pNode = pptrNode.Children.First(c => c.FieldName == "m_PathID");
+        int.TryParse(fNode.EditableValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out fileId);
+        long.TryParse(pNode.EditableValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out pathId);
+        return pathId != 0;
+    }
+
+    private void JumpToPptrTarget(int fileId, long pathId)
+    {
+        if (pathId == 0)
+            return;
+
+        if (fileId == 0)
+        {
+            SelectAssetByPathId(pathId);
+            return;
+        }
+
+        if (_service.TryResolveExternalDocument(Document, fileId, out var extDoc) && extDoc != null)
+        {
+            NavigateToAssetRequested?.Invoke(this, (extDoc, pathId));
+        }
+        else
+        {
+            MessageBox.Show(
+                this,
+                $"External asset reference (m_FileID = {fileId}, m_PathID = {pathId}) could not be resolved in the same folder.",
+                "External Reference Not Found",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+    }
+
+    private void CommitAndRefreshSelected(bool success, string? error, string errorTitle)
+    {
+        if (!success)
+        {
+            MessageBox.Show(this, error ?? "Operation failed.", errorTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (_selectedEntry != null)
+        {
+            UpdateSelectedListRow(_selectedEntry);
+            LoadAssetIntoInspector(_selectedEntry);
+        }
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ApplySelectedFieldEdit()
+    {
+        if (_selectedEntry == null || _selectedPropertyNode == null) return;
+        _pendingPropertyPath = _selectedPropertyNode.PathIndices;
+        bool ok = _service.UpdateFieldValue(Document, _selectedEntry.PathId, _selectedPropertyNode.PathIndices, _fieldValueBox.Text, out string? error);
+        CommitAndRefreshSelected(ok, error, "Edit Error");
+    }
+
+    private void AddSelectedArrayItem()
+    {
+        if (_selectedEntry == null || _selectedArrayNode == null) return;
+        string? initialStr = _selectedArrayElementIndex < 0 ? _fieldValueBox.Text : null;
+        _pendingPropertyPath = _selectedArrayNode.PathIndices;
+        bool ok = _service.AddArrayElement(Document, _selectedEntry.PathId, _selectedArrayNode.PathIndices, initialStr, out string? error);
+        CommitAndRefreshSelected(ok, error, "Add Array Item Error");
+    }
+
+    private void RemoveSelectedArrayItem()
+    {
+        if (_selectedEntry == null || _selectedArrayNode == null || _selectedArrayElementIndex < 0) return;
+        _pendingPropertyPath = _selectedArrayNode.PathIndices;
+        bool ok = _service.RemoveArrayElement(Document, _selectedEntry.PathId, _selectedArrayNode.PathIndices, _selectedArrayElementIndex, out string? error);
+        CommitAndRefreshSelected(ok, error, "Remove Array Item Error");
+    }
+
+    private void ApplyTextEdit()
+    {
+        if (_selectedEntry == null) return;
+        bool ok = _service.UpdateTextAssetContent(Document, _selectedEntry.PathId, _textEditorBox.Text, out string? error);
+        CommitAndRefreshSelected(ok, error, "Edit Error");
+    }
+
+    private void ApplyMaterialEdits()
+    {
+        if (_selectedEntry == null) return;
+        var floatEdits = new Dictionary<string, float>();
+        foreach (DataGridViewRow row in _matFloatsGrid.Rows)
+        {
+            string? key = row.Cells[0].Value?.ToString();
+            string? valStr = row.Cells[1].Value?.ToString();
+            if (!string.IsNullOrEmpty(key) && float.TryParse(valStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float v))
+                floatEdits[key] = v;
+        }
+        bool ok = AssetObjectService.UpdateMaterial(_service, Document, _selectedEntry.PathId, _matKeywordsBox.Text, _matColorEdits, floatEdits, out string? error);
+        CommitAndRefreshSelected(ok, error, "Material Edit Error");
+    }
+
+    private void ApplyAnimationEdits()
+    {
+        if (_selectedEntry == null) return;
+        if (!float.TryParse(_animSampleRateBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out float sampleRate) ||
+            !int.TryParse(_animWrapModeBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int wrapMode))
+        {
+            MessageBox.Show(this, "Enter valid numbers for Sample Rate and Wrap Mode.", "Invalid Input", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        bool ok = AssetObjectService.UpdateAnimationClip(_service, Document, _selectedEntry.PathId, sampleRate, wrapMode, _animLoopCheck.Checked, out string? error);
+        CommitAndRefreshSelected(ok, error, "Animation Edit Error");
+    }
+
+    private void ApplyGameObjectEdits()
+    {
+        if (_selectedEntry == null) return;
+        if (!uint.TryParse(_goLayerBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint layer) ||
+            !ushort.TryParse(_goTagBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort tag))
+        {
+            MessageBox.Show(this, "Enter valid integer values for Layer and Tag.", "Invalid Input", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        bool ok = AssetObjectService.UpdateGameObject(_service, Document, _selectedEntry.PathId, _goNameBox.Text, _goActiveCheck.Checked, layer, tag, out string? error);
+        CommitAndRefreshSelected(ok, error, "GameObject Edit Error");
+    }
+
+    private void ApplyTransformEdits()
+    {
+        if (_selectedEntry == null) return;
+        if (!TryParseFloat(_trPosBoxes[0], out float px) || !TryParseFloat(_trPosBoxes[1], out float py) || !TryParseFloat(_trPosBoxes[2], out float pz) ||
+            !TryParseFloat(_trRotBoxes[0], out float rx) || !TryParseFloat(_trRotBoxes[1], out float ry) || !TryParseFloat(_trRotBoxes[2], out float rz) || !TryParseFloat(_trRotBoxes[3], out float rw) ||
+            !TryParseFloat(_trScaleBoxes[0], out float sx) || !TryParseFloat(_trScaleBoxes[1], out float sy) || !TryParseFloat(_trScaleBoxes[2], out float sz))
+        {
+            MessageBox.Show(this, "Enter valid numeric values for Position, Rotation, and Scale.", "Invalid Input", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        bool ok = AssetObjectService.UpdateTransform(_service, Document, _selectedEntry.PathId, px, py, pz, rx, ry, rz, rw, sx, sy, sz, out string? error);
+        CommitAndRefreshSelected(ok, error, "Transform Edit Error");
+    }
+
+    private static bool TryParseFloat(TextBox box, out float value) =>
+        float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+    private void UpdateSelectedListRow(AssetEntry entry)
+    {
+        int idx = _filteredEntries.FindIndex(e => e.PathId == entry.PathId);
+        if (idx >= 0)
+            _assetListView.RedrawItems(idx, idx, invalidateOnly: false);
+    }
+
+    public void ExportSelectedRaw()
+    {
+        if (_selectedEntry == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Raw Asset Bytes",
+            Filter = "Binary Files (*.bin)|*.bin|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}_{_selectedEntry.PathId}.bin"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        byte[] bytes = _service.GetAssetRawBytes(Document, _selectedEntry.PathId);
+        File.WriteAllBytes(sfd.FileName, bytes);
+    }
+
+    public void ImportSelectedRaw()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = "Import Raw Asset Bytes",
+            Filter = "Binary Files (*.bin)|*.bin|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        byte[] bytes = File.ReadAllBytes(ofd.FileName);
+        _service.ImportRawBytes(Document, _selectedEntry.PathId, bytes);
+        CommitAndRefreshSelected(true, null, string.Empty);
+    }
+
+    public void ImportSelectedJson()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Import JSON into '{_selectedEntry.Name}' (#{_selectedEntry.PathId})",
+            Filter = "JSON Files (*.json)|*.json|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        string json = File.ReadAllText(ofd.FileName);
+        bool ok = _service.ImportAssetJson(Document, _selectedEntry.PathId, json, out string? error);
+        CommitAndRefreshSelected(ok, error, "Import JSON Error");
+    }
+
+    public void CloneSelectedAsset()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        if (!_service.CloneAsset(Document, _selectedEntry.PathId, out long newPathId, out string? error))
+        {
+            MessageBox.Show(this, error ?? "Could not clone asset.", "Clone Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        RefreshTypeFilterOptions();
+        PopulateAssetList();
+        SelectAssetByPathId(newPathId);
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void MarkSelectedRemoved()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        var confirm = MessageBox.Show(
+            this,
+            $"Mark '{_selectedEntry.Name}' (#{_selectedEntry.PathId}) as removed when saving?",
+            "Confirm Remove Asset",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes) return;
+
+        _service.MarkAssetRemoved(Document, _selectedEntry.PathId);
+        CommitAndRefreshSelected(true, null, string.Empty);
+    }
+
+    public void RevertSelectedAsset()
+    {
+        if (_selectedEntry == null || (!_selectedEntry.IsModified && !_selectedEntry.IsRemoved))
+            return;
+
+        if (_service.RevertAsset(Document, _selectedEntry.PathId))
+        {
+            UpdateSelectedListRow(_selectedEntry);
+            LoadAssetIntoInspector(_selectedEntry);
+            DocumentChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public void RevertAllChanges()
+    {
+        if (!Document.IsDirty)
+            return;
+
+        _service.RevertAll(Document);
+        RefreshWorkspaceAfterSaveOrReload();
+        if (_selectedEntry != null)
+            LoadAssetIntoInspector(_selectedEntry);
+        DocumentChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ExportTextAsset()
+    {
+        if (_selectedEntry == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export TextAsset",
+            Filter = "Text Files (*.txt)|*.txt|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.txt"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(sfd.FileName, _textEditorBox.Text, Encoding.UTF8);
+    }
+
+    private void ImportTextAsset()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = "Import TextAsset",
+            Filter = "Text Files (*.txt;*.json;*.xml;*.csv)|*.txt;*.json;*.xml;*.csv|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        _textEditorBox.Text = File.ReadAllText(ofd.FileName, Encoding.UTF8);
+        ApplyTextEdit();
+    }
+
+    private void ExportTexturePng()
+    {
+        if (_selectedEntry == null || _currentTexturePng == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Texture2D as PNG",
+            Filter = "PNG Image (*.png)|*.png",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.png"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentTexturePng);
+    }
+
+    private void ExportSpritePng()
+    {
+        if (_selectedEntry == null || _currentSpriteInfo?.CroppedPngBytes == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Sprite as PNG",
+            Filter = "PNG Image (*.png)|*.png",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.png"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentSpriteInfo.CroppedPngBytes);
+    }
+
+    private void ReplaceTextureFromFile()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace Texture2D '{_selectedEntry.Name}'",
+            Filter = "Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.tga)|*.png;*.jpg;*.jpeg;*.bmp;*.tga|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        TextureFormat format = _texFormatCombo.SelectedItem?.ToString() switch
+        {
+            "DXT5" => TextureFormat.DXT5,
+            "DXT1" => TextureFormat.DXT1,
+            _ => TextureFormat.RGBA32
+        };
+        bool ok = _service.ReplaceTextureFromImage(Document, _selectedEntry.PathId, ofd.FileName, format, out string? error);
+        CommitAndRefreshSelected(ok, error, "Replace Texture Error");
+    }
+
+    private void PlayCurrentAudio()
+    {
+        if (_currentAudioWav == null) return;
+        try
+        {
+            StopCurrentAudio();
+            var ms = new MemoryStream(_currentAudioWav);
+            _soundPlayer = new SoundPlayer(ms);
+            _soundPlayer.Play();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not play audio:\n{ex.Message}", "Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void StopCurrentAudio()
+    {
+        try
+        {
+            _soundPlayer?.Stop();
+            _soundPlayer?.Dispose();
+            _soundPlayer = null;
+        }
+        catch
+        {
+            // Ignore stop errors
+        }
+    }
+
+    private void ExportCurrentWav()
+    {
+        if (_selectedEntry == null || _currentAudioWav == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export AudioClip as WAV",
+            Filter = "WAV Audio (*.wav)|*.wav",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.wav"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentAudioWav);
+    }
+
+    private void ExportCurrentFsb()
+    {
+        if (_selectedEntry == null || _currentAudioRaw == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export AudioClip Raw (FSB)",
+            Filter = $"Audio File (*{_currentAudioRawExt})|*{_currentAudioRawExt}|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}{_currentAudioRawExt}"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentAudioRaw);
+    }
+
+    private void ReplaceCurrentAudio()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace AudioClip '{_selectedEntry.Name}'",
+            Filter = "Audio Files (*.wav;*.mp3;*.ogg)|*.wav;*.mp3;*.ogg|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        bool ok = _service.ReplaceAudioFromFile(Document, _selectedEntry.PathId, ofd.FileName, out string? error);
+        CommitAndRefreshSelected(ok, error, "Replace Audio Error");
+    }
+
+    private void ExportCurrentMeshObj()
+    {
+        if (_selectedEntry == null) return;
+        var field = _service.GetAssetBaseField(Document, _selectedEntry.PathId);
+        string? error = null;
+        if (field == null || !MeshExportService.TryExportObj(Document, field, out string obj, out error))
+        {
+            MessageBox.Show(this, error ?? "Failed to export mesh.", "Export Mesh Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Mesh as Wavefront OBJ",
+            Filter = "Wavefront OBJ (*.obj)|*.obj",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.obj"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(sfd.FileName, obj, Encoding.UTF8);
+    }
+
+    private void ExportAnimationJson()
+    {
+        if (_selectedEntry == null) return;
+        var field = _service.GetAssetBaseField(Document, _selectedEntry.PathId);
+        string content = field != null ? AssetJsonExporter.SerializeToJson(field) : _currentAnimJson;
+        if (string.IsNullOrEmpty(content)) return;
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export AnimationClip",
+            Filter = "Animation JSON (*.anim.json)|*.anim.json|JSON Files (*.json)|*.json|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}.anim.json"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(sfd.FileName, content, Encoding.UTF8);
+    }
+
+    public void ExportSelectedAssetSmart()
+    {
+        if (_selectedEntry == null) return;
+        _service.TryExportSingleAsset(Document, _selectedEntry, out byte[] data, out string ext, out _, out _);
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = $"Export {_selectedEntry.TypeName}",
+            Filter = $"Asset Export (*{ext})|*{ext}|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}_{_selectedEntry.PathId}{ext}"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, data);
+    }
+
+    private void ExportSelectedGameObjectFbx()
+    {
+        if (_selectedEntry == null) return;
+        string safeGoName = SanitizeFileName(_selectedEntry.Name);
+
+        using var fbd = new FolderBrowserDialog
+        {
+            Description = $"Choose destination folder — '{safeGoName}' subfolder will be created with .fbx and Textures"
+        };
+        if (fbd.ShowDialog(this) != DialogResult.OK) return;
+
+        string targetDir = Path.Combine(fbd.SelectedPath, safeGoName);
+        Directory.CreateDirectory(targetDir);
+        string fbxPath = Path.Combine(targetDir, $"{safeGoName}.fbx");
+
+        if (!FbxExportService.ExportGameObjectToFbx(_service, Document, _selectedEntry.PathId, fbxPath, out var res, out string? error))
+        {
+            MessageBox.Show(this, error ?? "FBX export failed.", "Export FBX Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        string warnPart = res.Warnings.Count > 0 ? $"\nWarnings:  {res.Warnings.Count}" : string.Empty;
+        MessageBox.Show(
+            this,
+            $"Exported to:\n{fbxPath}\n\n" +
+            $"Nodes:     {res.NodesExported}\n" +
+            $"Meshes:    {res.MeshesExported}\n" +
+            $"Materials: {res.MaterialsExported}\n" +
+            $"Textures:  {res.TexturesExported}\n" +
+            $"Bones:     {res.BonesExported}{warnPart}",
+            "Export FBX",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private void OpenCurrentVideoInPlayer()
+    {
+        if (_selectedEntry == null || _currentVideoInfo == null || _currentVideoBytes == null || _currentVideoBytes.Length == 0)
+            return;
+
+        try
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "AssetSalad_VideoPreview");
+            Directory.CreateDirectory(tempDir);
+            string tempFile = Path.Combine(tempDir, $"{SanitizeFileName(_selectedEntry.Name)}_{_selectedEntry.PathId}{_currentVideoInfo.Extension}");
+            File.WriteAllBytes(tempFile, _currentVideoBytes);
+            Process.Start(new ProcessStartInfo(tempFile) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not open video player:\n{ex.Message}", "Video Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ExportCurrentVideo()
+    {
+        if (_selectedEntry == null || _currentVideoInfo == null || _currentVideoBytes == null || _currentVideoBytes.Length == 0)
+            return;
+
+        string ext = _currentVideoInfo.Extension;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export VideoClip",
+            Filter = $"Video File (*{ext})|*{ext}|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}{ext}"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentVideoBytes);
+    }
+
+    private void ReplaceCurrentVideo()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace VideoClip '{_selectedEntry.Name}'",
+            Filter = "Video Files (*.mp4;*.webm;*.ogv;*.mov;*.avi)|*.mp4;*.webm;*.ogv;*.mov;*.avi|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        bool ok = AssetObjectService.ReplaceVideoFromFile(_service, Document, _selectedEntry.PathId, ofd.FileName, out string? error);
+        CommitAndRefreshSelected(ok, error, "Replace Video Error");
+    }
+
+    private void ExportShaderInfo()
+    {
+        if (_selectedEntry == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Shader Info",
+            Filter = "Text Files (*.txt)|*.txt|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}_shader.txt"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(sfd.FileName, _shaderSummaryBox.Text, Encoding.UTF8);
+    }
+
+    private void ExportCurrentFont()
+    {
+        if (_selectedEntry == null || _currentFontInfo == null || _currentFontBytes == null || _currentFontBytes.Length == 0) return;
+        string ext = _currentFontInfo.Extension;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export Font",
+            Filter = $"Font Files (*{ext})|*{ext}|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}{ext}"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllBytes(sfd.FileName, _currentFontBytes);
+    }
+
+    private void ReplaceCurrentFont()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace Font '{_selectedEntry.Name}'",
+            Filter = "Font Files (*.ttf;*.otf)|*.ttf;*.otf|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        byte[] newBytes = File.ReadAllBytes(ofd.FileName);
+        bool ok = AssetObjectService.ReplaceFontBytes(_service, Document, _selectedEntry.PathId, newBytes, out string? error);
+        CommitAndRefreshSelected(ok, error, "Replace Font Error");
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        foreach (char c in Path.GetInvalidFileNameChars())
+            name = name.Replace(c, '_');
+        return string.IsNullOrWhiteSpace(name) ? "asset" : name;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            StopCurrentAudio();
+            _searchTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private sealed class DoubleBufferedListView : ListView
+    {
+        public DoubleBufferedListView()
+        {
+            DoubleBuffered = true;
+        }
+    }
+}
