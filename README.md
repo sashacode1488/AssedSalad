@@ -25,6 +25,8 @@ dotnet test AssetSalad.slnx -c Release --no-build
 .\src\AssetSalad.App\bin\Release\net10.0-windows\AssetSalad.App.exe
 ```
 
-## License
+## License & Notices
 
-Licensed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+Licensed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party libraries and licenses.
+
+AssetSalad is an independent open-source tool and is **not** affiliated with, endorsed by, or sponsored by Unity Technologies. Use at your own risk — always keep backups of original game files before editing.
