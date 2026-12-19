@@ -403,6 +403,13 @@ code {
   gap: 0.9rem;
 }
 
+.review-card-centered {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 640px;
+  justify-self: center;
+}
+
 .review-card a {
   display: block;
   width: 100%;
