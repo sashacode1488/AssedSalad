@@ -394,16 +394,34 @@ code {
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: 10px;
-  padding: 1.4rem 1.5rem;
+  padding: 1rem;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.9rem;
+}
+
+.review-shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.review-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
 }
 
 .review-card p {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.94rem;
+  color: var(--muted);
+}
+
+.review-card p strong {
   color: var(--text);
 }
 
