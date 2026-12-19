@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Supported Formats — AssetSalad</title>
   <link rel="icon" type="image/png" href="assets/AssetSalad.png" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=6" />
 </head>
 <body>
   <header class="topbar">
@@ -16,7 +16,9 @@
     </a>
     <nav class="nav" aria-label="Primary navigation">
       <a href="index.html">Overview</a>
-      <a href="formats.html" class="active" aria-current="page">Supported Formats</a>
+      <a href="screenshots.html">Screenshots</a>
+      <a href="reviews.html">Reviews</a>
+      <a href="formats.html" class="active" aria-current="page">Formats</a>
       <a href="docs.html">Build &amp; Guide</a>
       <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light/dark theme">Light</button>
     </nav>
@@ -111,6 +113,86 @@
           </tbody>
         </table>
       </div>
+    </section>
+    <section class="section section-compare">
+      <div class="section-head">
+        <h2>Honest Tool Comparison</h2>
+        <p>Every Unity tool has a different job. Pick the one that actually fits what you are doing.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="formats-table compare-table">
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th>AssetSalad</th>
+              <th>AssetStudio</th>
+              <th>UABE</th>
+              <th>UABEA</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Primary Use</strong></td>
+              <td>Preview + in-place edit</td>
+              <td>Browse &amp; batch export</td>
+              <td>Legacy editing</td>
+              <td>Modern low-level edit</td>
+            </tr>
+            <tr>
+              <td><strong>In-Place Editing</strong></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Direct</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Read-only</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Dumps / plugins</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Dumps / plugins</span></td>
+            </tr>
+            <tr>
+              <td><strong>Direct AudioClip Replace (FSB5)</strong></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>WAV / MP3 / OGG</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Raw / manual</span></td>
+            </tr>
+            <tr>
+              <td><strong>Built-in Visual Previews</strong></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>3D, Sprite, Particle, Audio</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>3D, Sprite, Audio</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Minimal</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Via plugins</span></td>
+            </tr>
+            <tr>
+              <td><strong>Batch Export All Assets</strong></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Early / improving</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Mature</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Manual</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Limited</span></td>
+            </tr>
+            <tr>
+              <td><strong>Maturity</strong></td>
+              <td>Young / early</td>
+              <td>Mature (community forks)</td>
+              <td>Legacy / discontinued</td>
+              <td>Mature</td>
+            </tr>
+            <tr>
+              <td><strong>Platforms</strong></td>
+              <td>Windows (.NET 10)</td>
+              <td>Windows</td>
+              <td>Windows</td>
+              <td>Win / Linux / macOS</td>
+            </tr>
+            <tr>
+              <td><strong>License</strong></td>
+              <td>GPLv3</td>
+              <td>MIT</td>
+              <td>EPL-2.0 / proprietary</td>
+              <td>MIT</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="compare-note">
+        Looking to decompile an entire game into an editable Unity project? That&rsquo;s a different class of tool &mdash; use <strong>AssetRipper</strong>.
+      </p>
     </section>
   </main>
 
