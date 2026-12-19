@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Supported Formats — AssetSalad</title>
+  <link rel="icon" type="image/png" href="assets/AssetSalad.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">
+      <img src="assets/AssetSalad.png" alt="AssetSalad Iceberg Lettuce Logo" class="brand-logo" />
+      <span class="brand-name">AssetSalad</span>
+      <span class="brand-tag">GPLv3</span>
+    </a>
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="index.html">Overview</a>
+      <a href="formats.html" class="active" aria-current="page">Supported Formats</a>
+      <a href="docs.html">Build &amp; Guide</a>
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light/dark theme">Light</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="section section-capabilities">
+      <div class="section-head">
+        <h1>Supported Formats &amp; Workflow</h1>
+        <p>Inspect how AssetSalad reads, previews, exports, and patches each Unity container and asset class.</p>
+      </div>
+      <div class="tabs" role="tablist" aria-label="AssetSalad Capabilities">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="bundles">Bundles &amp; Externals</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="textures">Textures &amp; Sprites</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="schema">TypeTree, JSON &amp; Arrays</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="video">VideoClip &amp; Fonts</button>
+      </div>
+      <div class="tab-panel" id="tabPanel">
+        <h3 id="tabHeading">Open .assets, level*, globalgamemanagers &amp; .unity3d</h3>
+        <p id="tabBody">
+          Drag and drop any Unity container—including LZ4/LZMA AssetBundles, extensionless scene files
+          (<code>level0</code>, <code>globalgamemanagers</code>), and <code>.assets</code> files.
+          Cross-file <code>PPtr</code> references (<code>m_FileID != 0</code>) resolve across sibling files with one click.
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt section-formats">
+      <div class="section-head">
+        <h2>Asset Support Matrix</h2>
+        <p>Dedicated visual editors plus a full Property Tree &amp; 64 KB Hex Inspector for every Unity class.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="formats-table">
+          <thead>
+            <tr>
+              <th>Asset Type</th>
+              <th>Preview</th>
+              <th>Export</th>
+              <th>Edit / Replace</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Texture2D</code></td>
+              <td>RGBA32 / DXT / BC7 / Unity 2022 <code>.resS</code></td>
+              <td><code>.png</code></td>
+              <td>PNG/JPG/BMP/TGA → RGBA32, DXT5, or DXT1</td>
+            </tr>
+            <tr>
+              <td><code>Sprite</code></td>
+              <td>Cropped atlas preview + source texture link</td>
+              <td><code>.png</code></td>
+              <td>Replace in atlas (RGBA32 / DXT5 / DXT1)</td>
+            </tr>
+            <tr>
+              <td><code>AudioClip</code></td>
+              <td>Built-in playback (FSB5 &amp; PCM)</td>
+              <td><code>.wav</code>, raw <code>.fsb</code></td>
+              <td>WAV / MP3 / OGG → packed FSB5 + <code>.resource</code></td>
+            </tr>
+            <tr>
+              <td><code>Mesh</code> &amp; <code>GameObject</code></td>
+              <td>Textured 3D viewport, optional lighting, <code>StaticBatch</code></td>
+              <td><code>.obj</code>, binary <code>.fbx</code> (with bones)</td>
+              <td><code>Import .obj...</code>, Transform, Name/Layer/Tag/Active</td>
+            </tr>
+            <tr>
+              <td><code>Material</code> &amp; <code>AnimationClip</code></td>
+              <td>Colors, floats, keywords, texture slots, summary</td>
+              <td><code>.anim.json</code></td>
+              <td><code>Swap Texture...</code>, colors/floats, loop/rate, JSON import</td>
+            </tr>
+            <tr>
+              <td><code>ParticleSystem</code></td>
+              <td>Live 3D sim (<code>UVModule</code> sheets, <code>m_Bursts</code>)</td>
+              <td>JSON</td>
+              <td>Property Tree + JSON import</td>
+            </tr>
+            <tr>
+              <td><code>VideoClip</code> &amp; <code>Font</code></td>
+              <td>Metadata + system player launch</td>
+              <td>MP4/WebM/OGV, TTF/OTF</td>
+              <td>Direct binary replacement + <code>.resource</code></td>
+            </tr>
+            <tr>
+              <td><code>MonoBehaviour</code> &amp; <code>TagManager</code></td>
+              <td><code>Managed/*.dll</code> TypeTree + Property Tree</td>
+              <td><code>.json</code>, raw <code>.bin</code></td>
+              <td>Field edit, <code>+ Add Item</code> / <code>- Remove</code> arrays, JSON import</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>AssetSalad • Open-source under <strong>GNU GPLv3</strong> • Built with C# &amp; AssetsTools.NET</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

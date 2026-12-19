@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AssetSalad — Unity .assets &amp; .unity3d Viewer &amp; Editor</title>
+  <link rel="icon" type="image/png" href="assets/AssetSalad.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">
+      <img src="assets/AssetSalad.png" alt="AssetSalad Iceberg Lettuce Logo" class="brand-logo" />
+      <span class="brand-name">AssetSalad</span>
+      <span class="brand-tag">GPLv3</span>
+    </a>
+    <nav class="nav" aria-label="Primary navigation">
+      <a href="index.html" class="active" aria-current="page">Overview</a>
+      <a href="formats.html">Supported Formats</a>
+      <a href="docs.html">Build &amp; Guide</a>
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle light/dark theme">Light</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">C# / .NET 10 WinForms • Unity Modding Tool</p>
+        <h1>View &amp; patch Unity <code>.assets</code> and <code>.unity3d</code> in one place.</h1>
+        <p class="lead">
+          AssetSalad combines fast asset inspection with direct in-place editing—including native
+          <strong>FSB5 AudioClip replacement</strong>, binary <strong>FBX export with bones</strong>,
+          live 3D &amp; particle previews, and automatic <code>.bak</code> backups.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/sashacode1488/AssedSalad/raw/main/releases/AssetSalad-Release.zip">Download for Windows (.zip)</a>
+          <a class="btn btn-secondary" href="formats.html">Supported Formats</a>
+        </div>
+        <dl class="hero-metrics">
+          <div>
+            <dt>14+</dt>
+            <dd>Dedicated Asset Panels</dd>
+          </div>
+          <div>
+            <dt>FSB5</dt>
+            <dd>Direct Audio Replacement</dd>
+          </div>
+          <div>
+            <dt>Virtual</dt>
+            <dd>Instant 30k+ Asset List</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="hero-visual">
+        <div class="window-frame" role="region" aria-label="AssetSalad UI Preview">
+          <div class="window-titlebar">
+            <img src="assets/AssetSalad.png" alt="" width="16" height="16" />
+            <span>AssetSalad — sharedassets3.assets • Unity 2022.3</span>
+          </div>
+          <div class="window-body">
+            <aside class="mock-list">
+              <div class="mock-search">Filter: All (29,467)</div>
+              <button class="mock-row active" data-preview="audio">
+                <span class="dot"></span>
+                <span>BGM_MainTheme</span>
+                <small>AudioClip</small>
+              </button>
+              <button class="mock-row" data-preview="texture">
+                <span class="dot"></span>
+                <span>FloorVinyl_512</span>
+                <small>Texture2D</small>
+              </button>
+              <button class="mock-row" data-preview="gameobject">
+                <span class="dot"></span>
+                <span>HouseBakedReady</span>
+                <small>GameObject</small>
+              </button>
+              <button class="mock-row" data-preview="particle">
+                <span class="dot"></span>
+                <span>ExplosionFX</span>
+                <small>ParticleSystem</small>
+              </button>
+              <button class="mock-row" data-preview="tagmanager">
+                <span class="dot"></span>
+                <span>TagManager #3</span>
+                <small>TagManager</small>
+              </button>
+            </aside>
+            <div class="mock-inspector" id="mockInspector">
+              <div class="mock-header">
+                <strong id="mockTitle">BGM_MainTheme • AudioClip • 1.42 MB</strong>
+                <span class="pill" id="mockBadge">WAV / MP3 / OGG → FSB5</span>
+              </div>
+              <p class="mock-desc" id="mockDesc">
+                Play embedded or .resource-streamed FMOD FSB5 audio directly, export to WAV or raw FSB5,
+                and replace any AudioClip with WAV, MP3, or OGG—automatically repacked into a valid FSB5 container.
+              </p>
+              <div class="mock-controls" id="mockActions">
+                <span class="chip">▶ Play</span>
+                <span class="chip">Export WAV...</span>
+                <span class="chip accent">Replace Audio...</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-workbench">
+      <div class="section-head">
+        <h2>Why AssetSalad</h2>
+        <p>Built to patch real Unity games without opening the Unity Editor or juggling three separate tools.</p>
+      </div>
+      <div class="workbench-grid">
+        <article class="card card-featured">
+          <div>
+            <span class="card-kicker">Core Differentiator</span>
+            <h3>Real AudioClip Replacement (FSB5)</h3>
+          </div>
+          <p>
+            Unlike read-only viewers, AssetSalad encodes WAV, MP3, and OGG into valid FMOD5 (<code>FSB5</code>)
+            containers, appends streamed data to <code>.resource</code>, and updates <code>m_Offset</code> &amp; <code>m_Size</code>
+            automatically.
+          </p>
+        </article>
+        <article class="card">
+          <h3>3D Mesh, FBX &amp; Particles</h3>
+          <p>
+            Interactive 3D viewport with perspective-correct UV texturing, optional lighting, RMB panning,
+            <code>StaticBatch</code> slicing, live <code>ParticleSystem</code> simulation, and binary <code>.fbx</code> export with bones.
+          </p>
+        </article>
+        <article class="card">
+          <h3>Safe In-Place Editing</h3>
+          <p>
+            Automatic <code>.bak</code> backup on first save, per-asset revert, <code>.unity3d</code> bundle repacking,
+            <code>Managed/*.dll</code> TypeTree generation, <code>m_Externals</code> jumping, and JSON round-trip import.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section-alt section-reviews">
+      <div class="section-head">
+        <h2>From Modders Using AssetSalad</h2>
+        <p>Translated from early Discord tester feedback (original messages on hover).</p>
+      </div>
+      <div class="reviews-grid">
+        <blockquote class="review-card" title="Original (RU): «ООО ПРОСТО ИМБА / ОЧЕНЬ УДОБНО / И ЗВКИ МОЖНО МЕНЯТЬ КАЙЙЙЙЙЙЙЙФИФ — Я УЖЕ ПОПРОБЫВАЛ ЭТО ИМБА / Я БУДУ ВСЕГДА ЭТО ЮЗАТЬ»">
+          <p>&ldquo;So good, super convenient — and you can actually replace sounds! I already tried it and I&rsquo;m going to use this forever.&rdquo;</p>
+          <footer>
+            <strong>Mikrob</strong>
+            <span>Discord Tester</span>
+          </footer>
+        </blockquote>
+        <blockquote class="review-card" title="Original (RU): «Значит имба прям / Теперь будет нормальная одна программа а не 1000 других / Прям спасибо ❤️»">
+          <p>&ldquo;Awesome. Finally one proper tool instead of a thousand separate ones. Thank you so much.&rdquo;</p>
+          <footer>
+            <strong>RDO2O9K</strong>
+            <span>Discord Tester</span>
+          </footer>
+        </blockquote>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>AssetSalad • Open-source under <strong>GNU GPLv3</strong> • Built with C# &amp; AssetsTools.NET</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
