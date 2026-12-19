@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Media;
 using System.Text;
 using AssetsTools.NET.Texture;
+using AssetSalad.App.Services;
 using AssetSalad.Core.Models;
 using AssetSalad.Core.Services;
 
@@ -153,6 +154,19 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private readonly TabControl _advancedTabs;
     private readonly TabPage _propsTab;
     private readonly TabPage _hexTab;
+    private readonly TabPage _scriptTab;
+    private readonly Label _scriptInfoLabel;
+    private readonly TextBox _scriptCodeBox;
+    private Button _copyScriptButton = null!;
+    private bool _scriptLoadedForCurrent;
+    private readonly ToolStripMenuItem _ctxExport;
+    private readonly ToolStripMenuItem _ctxExportJson;
+    private readonly ToolStripMenuItem _ctxImportJson;
+    private readonly ToolStripMenuItem _ctxClone;
+    private readonly ToolStripMenuItem _ctxRevert;
+    private readonly ToolStripMenuItem _ctxExportRaw;
+    private readonly ToolStripMenuItem _ctxImportRaw;
+    private readonly ToolStripMenuItem _ctxRemove;
     private readonly Label _schemaNoticeLabel;
     private readonly TreeView _propertyTree;
     private readonly Label _selectedFieldLabel;
@@ -291,41 +305,41 @@ internal sealed class DocumentWorkspaceControl : UserControl
         };
         _assetListView.SelectedIndexChanged += (_, _) => OnAssetSelected();
         var listContextMenu = new ContextMenuStrip();
-        var ctxExport = new ToolStripMenuItem("Export...", null, (_, _) => ExportSelectedAssetSmart());
-        var ctxExportJson = new ToolStripMenuItem("Export JSON...", null, (_, _) => ExportSelectedJson());
-        var ctxImportJson = new ToolStripMenuItem("Import JSON...", null, (_, _) => ImportSelectedJson());
-        var ctxClone = new ToolStripMenuItem("Clone Asset", null, (_, _) => CloneSelectedAsset());
-        var ctxRevert = new ToolStripMenuItem("Revert Asset", null, (_, _) => RevertSelectedAsset());
-        var ctxExportRaw = new ToolStripMenuItem("Export Raw (.bin)...", null, (_, _) => ExportSelectedRaw());
-        var ctxImportRaw = new ToolStripMenuItem("Import Raw (.bin)...", null, (_, _) => ImportSelectedRaw());
-        var ctxRemove = new ToolStripMenuItem("Mark Removed", null, (_, _) => MarkSelectedRemoved());
+        _ctxExport = new ToolStripMenuItem("Export...", null, (_, _) => ExportSelectedAssetSmart());
+        _ctxExportJson = new ToolStripMenuItem("Export JSON...", null, (_, _) => ExportSelectedJson());
+        _ctxImportJson = new ToolStripMenuItem("Import JSON...", null, (_, _) => ImportSelectedJson());
+        _ctxClone = new ToolStripMenuItem("Clone Asset", null, (_, _) => CloneSelectedAsset());
+        _ctxRevert = new ToolStripMenuItem("Revert Asset", null, (_, _) => RevertSelectedAsset());
+        _ctxExportRaw = new ToolStripMenuItem("Export Raw (.bin)...", null, (_, _) => ExportSelectedRaw());
+        _ctxImportRaw = new ToolStripMenuItem("Import Raw (.bin)...", null, (_, _) => ImportSelectedRaw());
+        _ctxRemove = new ToolStripMenuItem("Mark Removed", null, (_, _) => MarkSelectedRemoved());
         listContextMenu.Items.AddRange(new ToolStripItem[]
         {
-            ctxExport,
+            _ctxExport,
             new ToolStripSeparator(),
-            ctxExportJson,
-            ctxImportJson,
+            _ctxExportJson,
+            _ctxImportJson,
             new ToolStripSeparator(),
-            ctxClone,
-            ctxRevert,
+            _ctxClone,
+            _ctxRevert,
             new ToolStripSeparator(),
-            ctxExportRaw,
-            ctxImportRaw,
+            _ctxExportRaw,
+            _ctxImportRaw,
             new ToolStripSeparator(),
-            ctxRemove
+            _ctxRemove
         });
         listContextMenu.Opening += (_, e) =>
         {
             bool has = _selectedEntry != null;
             bool editable = has && !_selectedEntry!.IsRemoved;
-            ctxExport.Enabled = has;
-            ctxExportJson.Enabled = has;
-            ctxImportJson.Enabled = editable;
-            ctxClone.Enabled = editable;
-            ctxRevert.Enabled = has && (_selectedEntry!.IsModified || _selectedEntry.IsRemoved);
-            ctxExportRaw.Enabled = has;
-            ctxImportRaw.Enabled = editable;
-            ctxRemove.Enabled = editable;
+            _ctxExport.Enabled = has;
+            _ctxExportJson.Enabled = has;
+            _ctxImportJson.Enabled = editable;
+            _ctxClone.Enabled = editable;
+            _ctxRevert.Enabled = has && (_selectedEntry!.IsModified || _selectedEntry.IsRemoved);
+            _ctxExportRaw.Enabled = has;
+            _ctxImportRaw.Enabled = editable;
+            _ctxRemove.Enabled = editable;
             if (!has) e.Cancel = true;
         };
         _assetListView.ContextMenuStrip = listContextMenu;
@@ -393,9 +407,11 @@ internal sealed class DocumentWorkspaceControl : UserControl
         {
             Appearance = Appearance.Button,
             Text = "Inspector / Hex",
-            AutoSize = true,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AutoSize = false,
+            Width = 132,
+            Height = 26,
             Enabled = false,
-            Padding = new Padding(6, 2, 6, 2),
             Anchor = AnchorStyles.Right
         };
         _advancedToggle.CheckedChanged += (_, _) => OnAdvancedToggleChanged();
@@ -421,7 +437,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         (_fontPanel, _fontInfoLabel, _fontExportBtn, _fontReplaceBtn) = BuildFontPanel();
         (_videoPanel, _videoInfoLabel, _videoPlayBtn, _videoExportBtn, _videoReplaceBtn) = BuildVideoPanel();
         (_particlePanel, _particlePreviewControl, _particleInfoLabel) = BuildParticlePanel();
-        (_advancedPanel, _advancedTabs, _propsTab, _hexTab, _schemaNoticeLabel, _propertyTree, _selectedFieldLabel, _fieldValueBox, _applyFieldButton, _addArrayItemButton, _removeArrayItemButton, _jumpPptrButton, _hexBox, _exportRawButton, _importRawButton, _exportJsonButton, _importJsonButton, _removeAssetButton) = BuildAdvancedPanel();
+        (_advancedPanel, _advancedTabs, _propsTab, _hexTab, _schemaNoticeLabel, _propertyTree, _selectedFieldLabel, _fieldValueBox, _applyFieldButton, _addArrayItemButton, _removeArrayItemButton, _jumpPptrButton, _hexBox, _exportRawButton, _importRawButton, _exportJsonButton, _importJsonButton, _removeAssetButton) = BuildAdvancedPanel(out _scriptTab, out _scriptInfoLabel, out _scriptCodeBox);
 
         _contentHost.Controls.AddRange(new Control[]
         {
@@ -450,6 +466,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         ShowContentPanel(_emptySelectionPanel);
         RefreshTypeFilterOptions();
+        ApplyLanguage();
         PopulateAssetList();
     }
 
@@ -1038,7 +1055,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         Button importRawBtn,
         Button exportJsonBtn,
         Button importJsonBtn,
-        Button removeAssetBtn) BuildAdvancedPanel()
+        Button removeAssetBtn) BuildAdvancedPanel(out TabPage scriptTab, out Label scriptInfoLabel, out TextBox scriptCodeBox)
     {
         var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
         var tabs = new TabControl { Dock = DockStyle.Fill };
@@ -1154,6 +1171,49 @@ internal sealed class DocumentWorkspaceControl : UserControl
         hexLayout.Controls.Add(hexBottomBar, 0, 1);
         hexTab.Controls.Add(hexLayout);
 
+        scriptTab = new TabPage("C# Source");
+        var scriptLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        scriptLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        scriptLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var scriptTopBar = new Panel { Dock = DockStyle.Top, Height = 30, Padding = new Padding(6, 4, 6, 2) };
+        scriptInfoLabel = new Label
+        {
+            Text = "Select a MonoBehaviour or MonoScript to decompile.",
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        var copyScriptBtn = new Button
+        {
+            Text = "Copy C#",
+            AutoSize = true,
+            Dock = DockStyle.Right,
+            Padding = new Padding(6, 1, 6, 1)
+        };
+        _copyScriptButton = copyScriptBtn;
+        scriptCodeBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Font = new Font("Consolas", 9.5F),
+            BackColor = SystemColors.Window
+        };
+        var capturedScriptBox = scriptCodeBox;
+        copyScriptBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(capturedScriptBox.Text))
+                Clipboard.SetText(capturedScriptBox.Text);
+        };
+        scriptTopBar.Controls.Add(scriptInfoLabel);
+        scriptTopBar.Controls.Add(copyScriptBtn);
+        scriptLayout.Controls.Add(scriptTopBar, 0, 0);
+        scriptLayout.Controls.Add(scriptCodeBox, 0, 1);
+        scriptTab.Controls.Add(scriptLayout);
+
         tabs.TabPages.AddRange(new[] { propsTab, hexTab });
         tabs.SelectedIndexChanged += (_, _) => EnsureCurrentAdvancedTabLoaded();
 
@@ -1161,10 +1221,53 @@ internal sealed class DocumentWorkspaceControl : UserControl
         return (panel, tabs, propsTab, hexTab, schemaNotice, propTree, fieldLabel, fieldValueBox, applyFieldBtn, addArrayItemBtn, removeArrayItemBtn, jumpPptrBtn, hexBox, exportRawBtn, importRawBtn, exportJsonBtn, importJsonBtn, removeAssetBtn);
     }
 
+    public void ApplyLanguage()
+    {
+        _searchBox.PlaceholderText = Localization.T("ws_search");
+        if (_assetListView.Columns.Count >= 3)
+        {
+            _assetListView.Columns[0].Text = Localization.T("col_name");
+            _assetListView.Columns[1].Text = Localization.T("col_type");
+            _assetListView.Columns[2].Text = Localization.T("col_size");
+        }
+
+        _exportAssetButton.Text = Localization.T("ws_export");
+        _revertAssetButton.Text = Localization.T("ws_revert");
+        _advancedToggle.Text = Localization.T("ws_inspector");
+        if (_selectedEntry == null)
+            _assetHeaderLabel.Text = Localization.T("ws_select_asset");
+
+        _ctxExport.Text = Localization.T("ws_export");
+        _ctxExportJson.Text = Localization.T("menu_export_json").Replace("&", string.Empty);
+        _ctxImportJson.Text = Localization.T("menu_import_json").Replace("&", string.Empty);
+        _ctxClone.Text = Localization.T("menu_clone_asset").Replace("&", string.Empty);
+        _ctxRevert.Text = Localization.T("menu_revert_asset").Replace("&", string.Empty);
+        _ctxExportRaw.Text = Localization.T("menu_export_raw").Replace("&", string.Empty);
+        _ctxImportRaw.Text = Localization.T("menu_import_raw").Replace("&", string.Empty);
+        _ctxRemove.Text = Localization.T("menu_mark_removed").Replace("&", string.Empty);
+
+        _propsTab.Text = Localization.T("tab_props");
+        _hexTab.Text = Localization.T("tab_hex");
+        _scriptTab.Text = Localization.T("tab_script");
+        _copyScriptButton.Text = Localization.T("btn_copy_cs");
+        _applyFieldButton.Text = Localization.T("btn_apply");
+        _addArrayItemButton.Text = Localization.T("btn_add_item");
+        _removeArrayItemButton.Text = Localization.T("btn_remove");
+        _jumpPptrButton.Text = Localization.T("btn_jump_pptr");
+        _exportRawButton.Text = Localization.T("btn_export_bin");
+        _importRawButton.Text = Localization.T("btn_import_bin");
+        _exportJsonButton.Text = Localization.T("btn_export_json");
+        _importJsonButton.Text = Localization.T("btn_import_json");
+        _removeAssetButton.Text = Localization.T("btn_mark_removed");
+        if (!_scriptLoadedForCurrent)
+            _scriptInfoLabel.Text = Localization.T("script_hint");
+    }
+
     public void RefreshWorkspaceAfterSaveOrReload()
     {
         long? previousPathId = _selectedEntry?.PathId;
         RefreshTypeFilterOptions();
+        ApplyLanguage();
         PopulateAssetList();
 
         if (previousPathId.HasValue)
@@ -1375,9 +1478,20 @@ internal sealed class DocumentWorkspaceControl : UserControl
         StopCurrentAudio();
         _propsLoadedForCurrent = false;
         _hexLoadedForCurrent = false;
+        _scriptLoadedForCurrent = false;
         _selectedPropertyNode = null;
         _propertyTree.Nodes.Clear();
         _hexBox.Text = string.Empty;
+        _scriptCodeBox.Text = string.Empty;
+        _scriptInfoLabel.Text = "Click 'C# Source' to decompile via ICSharpCode.Decompiler.";
+
+        bool isScriptAsset = string.Equals(entry.TypeName, "MonoBehaviour", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(entry.TypeName, "MonoScript", StringComparison.OrdinalIgnoreCase);
+        bool hasScriptTab = _advancedTabs.TabPages.Contains(_scriptTab);
+        if (isScriptAsset && !hasScriptTab)
+            _advancedTabs.TabPages.Add(_scriptTab);
+        else if (!isScriptAsset && hasScriptTab)
+            _advancedTabs.TabPages.Remove(_scriptTab);
 
         _assetHeaderLabel.Text = $"{entry.Name}   •   {entry.TypeName}   •   {FormatByteSize(entry.ByteSize)}   •   #{entry.PathId}{FormatEntryStatusSuffix(entry)}";
         _exportAssetButton.Enabled = true;
@@ -2180,6 +2294,38 @@ internal sealed class DocumentWorkspaceControl : UserControl
             RefreshHexView(_selectedEntry);
             _hexLoadedForCurrent = true;
         }
+        else if (_advancedTabs.SelectedTab == _scriptTab && !_scriptLoadedForCurrent)
+        {
+            _scriptLoadedForCurrent = true;
+            _ = LoadDecompiledScriptAsync(_selectedEntry);
+        }
+    }
+
+    private async Task LoadDecompiledScriptAsync(AssetEntry entry)
+    {
+        long targetPathId = entry.PathId;
+        _scriptInfoLabel.Text = "Decompiling...";
+        _scriptCodeBox.Text = string.Empty;
+
+        var outcome = await Task.Run(() =>
+        {
+            bool ok = MonoScriptDecompilerService.TryDecompileAssetScript(_service, Document, entry, out var res, out var err);
+            return (ok, res, err);
+        });
+
+        if (IsDisposed || _selectedEntry == null || _selectedEntry.PathId != targetPathId)
+            return;
+
+        if (outcome.ok && outcome.res != null)
+        {
+            _scriptInfoLabel.Text = $"{outcome.res.AssemblyName}  •  {outcome.res.FullTypeName}";
+            _scriptCodeBox.Text = outcome.res.SourceCode.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+        }
+        else
+        {
+            _scriptInfoLabel.Text = "Decompilation unavailable";
+            _scriptCodeBox.Text = outcome.err ?? "Could not decompile script.";
+        }
     }
 
     private void LoadPropertyTree(AssetEntry entry)
@@ -2422,8 +2568,8 @@ internal sealed class DocumentWorkspaceControl : UserControl
         {
             MessageBox.Show(
                 this,
-                $"External asset reference (m_FileID = {fileId}, m_PathID = {pathId}) could not be resolved in the same folder.",
-                "External Reference Not Found",
+                string.Format(Localization.T("dlg_ext_body"), fileId, pathId),
+                Localization.T("dlg_ext_title"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
         }
@@ -2474,10 +2620,8 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         var res = MessageBox.Show(
             this,
-            $"AssetSalad does not recommend modifying or replacing '{entry.TypeName}' assets ({entry.Name} #{entry.PathId}).\n\n" +
-            $"{reason}\n\n" +
-            $"Are you sure you want to continue with '{action}'?",
-            $"Not Recommended — {entry.TypeName}",
+            string.Format(Localization.T("dlg_risky_body"), entry.TypeName, entry.Name, entry.PathId, reason, action),
+            string.Format(Localization.T("dlg_risky_title"), entry.TypeName),
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning,
             MessageBoxDefaultButton.Button2);
@@ -2622,7 +2766,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         var baseField = _service.GetAssetBaseField(Document, _selectedEntry.PathId);
         if (baseField == null)
         {
-            MessageBox.Show(this, "Could not deserialize this asset into a JSON parameter tree (no TypeTree / schema available).", "Export JSON Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Localization.T("dlg_export_json_err_body"), Localization.T("dlg_export_json_err_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -2659,11 +2803,12 @@ internal sealed class DocumentWorkspaceControl : UserControl
         if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
         if (!_service.CloneAsset(Document, _selectedEntry.PathId, out long newPathId, out string? error))
         {
-            MessageBox.Show(this, error ?? "Could not clone asset.", "Clone Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, error ?? Localization.T("dlg_clone_err_body"), Localization.T("dlg_clone_err_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
         RefreshTypeFilterOptions();
+        ApplyLanguage();
         PopulateAssetList();
         SelectAssetByPathId(newPathId);
         DocumentChanged?.Invoke(this, EventArgs.Empty);
@@ -2675,8 +2820,8 @@ internal sealed class DocumentWorkspaceControl : UserControl
         if (!ConfirmRiskyAssetEdit(_selectedEntry, "Mark Removed")) return;
         var confirm = MessageBox.Show(
             this,
-            $"Mark '{_selectedEntry.Name}' (#{_selectedEntry.PathId}) as removed when saving?",
-            "Confirm Remove Asset",
+            string.Format(Localization.T("dlg_remove_body"), _selectedEntry.Name, _selectedEntry.PathId),
+            Localization.T("dlg_remove_title"),
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question);
         if (confirm != DialogResult.Yes) return;
@@ -2795,7 +2940,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Could not play audio:\n{ex.Message}", "Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, string.Format(Localization.T("dlg_play_err_body"), ex.Message), Localization.T("dlg_play_err_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -2860,7 +3005,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         string? error = null;
         if (field == null || !MeshExportService.TryExportObj(Document, field, out string obj, out error))
         {
-            MessageBox.Show(this, error ?? "Failed to export mesh.", "Export Mesh Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, error ?? Localization.T("dlg_mesh_err_body"), Localization.T("dlg_mesh_err_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -2938,7 +3083,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         if (textures.Count == 0)
         {
-            MessageBox.Show(this, "No Texture2D assets found in this file.", "Swap Texture", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, Localization.T("dlg_swap_tex_body"), Localization.T("dlg_swap_tex_title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -3081,7 +3226,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Could not open video player:\n{ex.Message}", "Video Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, string.Format(Localization.T("dlg_video_err_body"), ex.Message), Localization.T("dlg_video_err_title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

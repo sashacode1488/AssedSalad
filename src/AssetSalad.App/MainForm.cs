@@ -1,4 +1,5 @@
 using AssetSalad.App.Controls;
+using AssetSalad.App.Services;
 using AssetSalad.Core.Services;
 
 namespace AssetSalad.App;
@@ -13,11 +14,18 @@ internal sealed class MainForm : Form
     private readonly ToolStripStatusLabel _statusCountsLabel;
     private readonly Panel _emptyStatePanel;
 
+    private ToolStripMenuItem _fileMenu = null!;
+    private ToolStripMenuItem _openMenuItem = null!;
     private ToolStripMenuItem _saveMenuItem = null!;
     private ToolStripMenuItem _saveAsMenuItem = null!;
     private ToolStripMenuItem _revertAllMenuItem = null!;
     private ToolStripMenuItem _exportAllMenuItem = null!;
+    private ToolStripMenuItem _autoBackupMenuItem = null!;
+    private ToolStripMenuItem _suppressWarningsMenuItem = null!;
+    private ToolStripMenuItem _loadTpkMenuItem = null!;
     private ToolStripMenuItem _closeTabMenuItem = null!;
+    private ToolStripMenuItem _exitMenuItem = null!;
+    private ToolStripMenuItem _assetMenu = null!;
     private ToolStripMenuItem _revertAssetMenuItem = null!;
     private ToolStripMenuItem _cloneAssetMenuItem = null!;
     private ToolStripMenuItem _exportJsonMenuItem = null!;
@@ -25,10 +33,19 @@ internal sealed class MainForm : Form
     private ToolStripMenuItem _exportRawMenuItem = null!;
     private ToolStripMenuItem _importRawMenuItem = null!;
     private ToolStripMenuItem _removeAssetMenuItem = null!;
+    private ToolStripMenuItem _langMenu = null!;
+    private ToolStripMenuItem _langEnItem = null!;
+    private ToolStripMenuItem _langRuItem = null!;
+    private ToolStripMenuItem _langEsItem = null!;
+    private ToolStripMenuItem _helpMenu = null!;
+    private ToolStripMenuItem _aboutMenuItem = null!;
 
+    private ToolStripButton _openToolButton = null!;
     private ToolStripButton _saveToolButton = null!;
     private ToolStripButton _revertAllToolButton = null!;
     private ToolStripButton _exportAllToolButton = null!;
+    private Label _emptyHintLabel = null!;
+    private Button _emptyOpenButton = null!;
     private bool _suppressWarnings;
 
     public MainForm(string[]? initialFiles = null)
@@ -77,7 +94,9 @@ internal sealed class MainForm : Form
         FormClosing += OnFormClosing;
 
         TryAutoLoadClassPackage();
+        ApplyLanguage();
         UpdateWindowState();
+        Localization.LanguageChanged += (_, _) => ApplyLanguage();
 
         if (initialFiles != null)
         {
@@ -93,8 +112,8 @@ internal sealed class MainForm : Form
     {
         var menu = new MenuStrip();
 
-        var fileMenu = new ToolStripMenuItem("&File");
-        var openItem = new ToolStripMenuItem("&Open...", null, (_, _) => OpenFileDialogAndLoad())
+        _fileMenu = new ToolStripMenuItem("&File");
+        _openMenuItem = new ToolStripMenuItem("&Open...", null, (_, _) => OpenFileDialogAndLoad())
         {
             ShortcutKeys = Keys.Control | Keys.O
         };
@@ -108,46 +127,46 @@ internal sealed class MainForm : Form
         };
         _revertAllMenuItem = new ToolStripMenuItem("&Revert All Changes", null, (_, _) => RevertAllForCurrentTab());
         _exportAllMenuItem = new ToolStripMenuItem("&Export All Assets...", null, (_, _) => ExportAllMediaForCurrentTab());
-        var autoBackupItem = new ToolStripMenuItem("Auto-&Backup (.bak) on Save")
+        _autoBackupMenuItem = new ToolStripMenuItem("Auto-&Backup (.bak) on Save")
         {
             Checked = _service.AutoBackupOnSave,
             CheckOnClick = true
         };
-        autoBackupItem.CheckedChanged += (_, _) => _service.AutoBackupOnSave = autoBackupItem.Checked;
-        var suppressWarningsItem = new ToolStripMenuItem("Disable &Warnings (Not Recommended)")
+        _autoBackupMenuItem.CheckedChanged += (_, _) => _service.AutoBackupOnSave = _autoBackupMenuItem.Checked;
+        _suppressWarningsMenuItem = new ToolStripMenuItem("Disable &Warnings (Not Recommended)")
         {
             Checked = _suppressWarnings,
             CheckOnClick = true
         };
-        suppressWarningsItem.CheckedChanged += (_, _) =>
+        _suppressWarningsMenuItem.CheckedChanged += (_, _) =>
         {
-            _suppressWarnings = suppressWarningsItem.Checked;
+            _suppressWarnings = _suppressWarningsMenuItem.Checked;
             DocumentWorkspaceControl.SuppressWarnings = _suppressWarnings;
         };
-        var loadTpkItem = new ToolStripMenuItem("Load &ClassData (.tpk)...", null, (_, _) => LoadClassPackageDialog());
+        _loadTpkMenuItem = new ToolStripMenuItem("Load &ClassData (.tpk)...", null, (_, _) => LoadClassPackageDialog());
         _closeTabMenuItem = new ToolStripMenuItem("&Close Tab", null, (_, _) => CloseCurrentTab())
         {
             ShortcutKeys = Keys.Control | Keys.W
         };
-        var exitItem = new ToolStripMenuItem("E&xit", null, (_, _) => Close());
+        _exitMenuItem = new ToolStripMenuItem("E&xit", null, (_, _) => Close());
 
-        fileMenu.DropDownItems.AddRange(new ToolStripItem[]
+        _fileMenu.DropDownItems.AddRange(new ToolStripItem[]
         {
-            openItem,
+            _openMenuItem,
             _saveMenuItem,
             _saveAsMenuItem,
             _revertAllMenuItem,
             new ToolStripSeparator(),
             _exportAllMenuItem,
-            autoBackupItem,
-            suppressWarningsItem,
-            loadTpkItem,
+            _autoBackupMenuItem,
+            _suppressWarningsMenuItem,
+            _loadTpkMenuItem,
             new ToolStripSeparator(),
             _closeTabMenuItem,
-            exitItem
+            _exitMenuItem
         });
 
-        var assetMenu = new ToolStripMenuItem("&Asset");
+        _assetMenu = new ToolStripMenuItem("&Asset");
         _revertAssetMenuItem = new ToolStripMenuItem("&Revert Asset", null, (_, _) => CurrentWorkspace?.RevertSelectedAsset())
         {
             ShortcutKeys = Keys.Control | Keys.Shift | Keys.Z
@@ -158,7 +177,7 @@ internal sealed class MainForm : Form
         _exportRawMenuItem = new ToolStripMenuItem("&Export Raw (.bin)...", null, (_, _) => CurrentWorkspace?.ExportSelectedRaw());
         _importRawMenuItem = new ToolStripMenuItem("&Import Raw (.bin)...", null, (_, _) => CurrentWorkspace?.ImportSelectedRaw());
         _removeAssetMenuItem = new ToolStripMenuItem("&Mark Removed", null, (_, _) => CurrentWorkspace?.MarkSelectedRemoved());
-        assetMenu.DropDownItems.AddRange(new ToolStripItem[]
+        _assetMenu.DropDownItems.AddRange(new ToolStripItem[]
         {
             _revertAssetMenuItem,
             _cloneAssetMenuItem,
@@ -171,22 +190,77 @@ internal sealed class MainForm : Form
             _removeAssetMenuItem
         });
 
-        var helpMenu = new ToolStripMenuItem("&Help");
-        helpMenu.DropDownItems.Add(new ToolStripMenuItem("&About AssetSalad", null, (_, _) =>
+        _langMenu = new ToolStripMenuItem("&Language");
+        _langEnItem = new ToolStripMenuItem("English", null, (_, _) => Localization.SetLanguage(AppLanguage.English));
+        _langRuItem = new ToolStripMenuItem("Русский", null, (_, _) => Localization.SetLanguage(AppLanguage.Russian));
+        _langEsItem = new ToolStripMenuItem("Español", null, (_, _) => Localization.SetLanguage(AppLanguage.Spanish));
+        _langMenu.DropDownItems.AddRange(new ToolStripItem[] { _langEnItem, _langRuItem, _langEsItem });
+
+        _helpMenu = new ToolStripMenuItem("&Help");
+        _aboutMenuItem = new ToolStripMenuItem("&About AssetSalad", null, (_, _) =>
         {
             using var dlg = new AboutDialog();
             dlg.ShowDialog(this);
-        }));
+        });
+        _helpMenu.DropDownItems.Add(_aboutMenuItem);
 
-        menu.Items.AddRange(new ToolStripItem[] { fileMenu, assetMenu, helpMenu });
+        menu.Items.AddRange(new ToolStripItem[] { _fileMenu, _assetMenu, _langMenu, _helpMenu });
         return menu;
+    }
+
+    private void ApplyLanguage()
+    {
+        _fileMenu.Text = Localization.T("menu_file");
+        _openMenuItem.Text = Localization.T("menu_open");
+        _saveMenuItem.Text = Localization.T("menu_save");
+        _saveAsMenuItem.Text = Localization.T("menu_save_as");
+        _revertAllMenuItem.Text = Localization.T("menu_revert_all");
+        _exportAllMenuItem.Text = Localization.T("menu_export_all");
+        _autoBackupMenuItem.Text = Localization.T("menu_auto_backup");
+        _suppressWarningsMenuItem.Text = Localization.T("menu_disable_warnings");
+        _loadTpkMenuItem.Text = Localization.T("menu_load_tpk");
+        _closeTabMenuItem.Text = Localization.T("menu_close_tab");
+        _exitMenuItem.Text = Localization.T("menu_exit");
+
+        _assetMenu.Text = Localization.T("menu_asset");
+        _revertAssetMenuItem.Text = Localization.T("menu_revert_asset");
+        _cloneAssetMenuItem.Text = Localization.T("menu_clone_asset");
+        _exportJsonMenuItem.Text = Localization.T("menu_export_json");
+        _importJsonMenuItem.Text = Localization.T("menu_import_json");
+        _exportRawMenuItem.Text = Localization.T("menu_export_raw");
+        _importRawMenuItem.Text = Localization.T("menu_import_raw");
+        _removeAssetMenuItem.Text = Localization.T("menu_mark_removed");
+
+        _langMenu.Text = Localization.T("menu_language");
+        _langEnItem.Checked = Localization.Current == AppLanguage.English;
+        _langRuItem.Checked = Localization.Current == AppLanguage.Russian;
+        _langEsItem.Checked = Localization.Current == AppLanguage.Spanish;
+
+        _helpMenu.Text = Localization.T("menu_help");
+        _aboutMenuItem.Text = Localization.T("menu_about");
+
+        _openToolButton.Text = Localization.T("tb_open");
+        _saveToolButton.Text = Localization.T("tb_save");
+        _revertAllToolButton.Text = Localization.T("tb_revert");
+        _revertAllToolButton.ToolTipText = Localization.T("tb_revert_tip");
+        _exportAllToolButton.Text = Localization.T("tb_export_all");
+
+        _emptyHintLabel.Text = $"AssetSalad\n{Localization.T("empty_hint")}";
+        _emptyOpenButton.Text = Localization.T("empty_open_btn");
+
+        foreach (TabPage tab in _documentsTabControl.TabPages)
+        {
+            if (tab.Tag is DocumentWorkspaceControl ws)
+                ws.ApplyLanguage();
+        }
+        UpdateWindowState();
     }
 
     private ToolStrip BuildToolStrip()
     {
         var ts = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
 
-        var openBtn = new ToolStripButton("Open", null, (_, _) => OpenFileDialogAndLoad());
+        _openToolButton = new ToolStripButton("Open", null, (_, _) => OpenFileDialogAndLoad());
         _saveToolButton = new ToolStripButton("Save", null, (_, _) => SaveCurrentDocument());
         _revertAllToolButton = new ToolStripButton("Revert", null, (_, _) => RevertAllForCurrentTab())
         {
@@ -196,7 +270,7 @@ internal sealed class MainForm : Form
 
         ts.Items.AddRange(new ToolStripItem[]
         {
-            openBtn,
+            _openToolButton,
             _saveToolButton,
             _revertAllToolButton,
             _exportAllToolButton
@@ -225,7 +299,7 @@ internal sealed class MainForm : Form
             Anchor = AnchorStyles.None
         };
 
-        var label = new Label
+        _emptyHintLabel = new Label
         {
             Text = "AssetSalad\nOpen or drop a Unity .assets file to start",
             TextAlign = ContentAlignment.MiddleCenter,
@@ -235,18 +309,18 @@ internal sealed class MainForm : Form
             Anchor = AnchorStyles.None
         };
 
-        var openBtn = new Button
+        _emptyOpenButton = new Button
         {
             Text = "Open .assets...",
             AutoSize = true,
             Padding = new Padding(14, 6, 14, 6),
             Anchor = AnchorStyles.None
         };
-        openBtn.Click += (_, _) => OpenFileDialogAndLoad();
+        _emptyOpenButton.Click += (_, _) => OpenFileDialogAndLoad();
 
         centerBox.Controls.Add(logo, 0, 0);
-        centerBox.Controls.Add(label, 0, 1);
-        centerBox.Controls.Add(openBtn, 0, 2);
+        centerBox.Controls.Add(_emptyHintLabel, 0, 1);
+        centerBox.Controls.Add(_emptyOpenButton, 0, 2);
 
         var wrapper = new TableLayoutPanel
         {
@@ -469,10 +543,114 @@ internal sealed class MainForm : Form
         };
         if (fbd.ShowDialog(this) != DialogResult.OK) return;
 
-        var res = _service.ExportAllMedia(ws.Document, fbd.SelectedPath);
+        var doc = ws.Document;
+        string outputDir = fbd.SelectedPath;
+        using var cts = new CancellationTokenSource();
+
+        using var progressForm = new Form
+        {
+            Text = string.Format(Localization.T("dlg_export_title"), doc.FileName),
+            Width = 460,
+            Height = 155,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ControlBox = false,
+            Font = new Font("Segoe UI", 9F)
+        };
+
+        var currentLabel = new Label
+        {
+            Text = Localization.T("dlg_export_prep"),
+            AutoEllipsis = true,
+            Dock = DockStyle.Top,
+            Height = 24,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        var bar = new ProgressBar
+        {
+            Dock = DockStyle.Top,
+            Height = 24,
+            Minimum = 0,
+            Maximum = Math.Max(1, doc.Entries.Count),
+            Style = ProgressBarStyle.Continuous
+        };
+        var countLabel = new Label
+        {
+            Text = "0 / 0 (0%)",
+            Dock = DockStyle.Left,
+            AutoSize = true,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        var cancelBtn = new Button
+        {
+            Text = Localization.T("dlg_cancel"),
+            Width = 92,
+            Height = 28,
+            Dock = DockStyle.Right
+        };
+        cancelBtn.Click += (_, _) =>
+        {
+            cancelBtn.Enabled = false;
+            cancelBtn.Text = Localization.T("dlg_stopping");
+            cts.Cancel();
+        };
+
+        var bottomRow = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(0, 4, 0, 0) };
+        bottomRow.Controls.Add(countLabel);
+        bottomRow.Controls.Add(cancelBtn);
+
+        var pad = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 14, 12) };
+        pad.Controls.Add(bottomRow);
+        pad.Controls.Add(bar);
+        pad.Controls.Add(currentLabel);
+        progressForm.Controls.Add(pad);
+
+        var progress = new Progress<(int Current, int Total, string CurrentLabel)>(p =>
+        {
+            if (progressForm.IsDisposed) return;
+            int total = Math.Max(1, p.Total);
+            if (bar.Maximum != total) bar.Maximum = total;
+            bar.Value = Math.Clamp(p.Current, 0, bar.Maximum);
+            int pct = (int)((long)p.Current * 100 / total);
+            currentLabel.Text = p.CurrentLabel;
+            countLabel.Text = $"{p.Current:N0} / {p.Total:N0} ({pct}%)";
+        });
+
+        BatchExportResult? res = null;
+        Exception? exportError = null;
+        progressForm.Shown += async (_, _) =>
+        {
+            try
+            {
+                res = await Task.Run(() => _service.ExportAllMedia(doc, outputDir, progress, cts.Token));
+            }
+            catch (Exception ex)
+            {
+                exportError = ex;
+            }
+            finally
+            {
+                if (!progressForm.IsDisposed)
+                    progressForm.Close();
+            }
+        };
+
+        progressForm.ShowDialog(this);
+
+        if (exportError != null)
+        {
+            MessageBox.Show(this, $"Export failed:\n{exportError.Message}", "Export Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        if (res == null) return;
+
+        string title = cts.IsCancellationRequested ? Localization.T("dlg_export_cancelled") : Localization.T("dlg_export_done");
         MessageBox.Show(
             this,
-            $"Exported: {res.ExportedAssets} / {res.TotalAssets} assets\n\n" +
+            $"Exported: {res.ExportedAssets} / {res.TotalAssets} assets{(cts.IsCancellationRequested ? " (cancelled)" : string.Empty)}\n\n" +
             $"Textures:   {res.TexturesExported} / {res.TexturesTotal}\n" +
             $"Sprites:    {res.SpritesExported}\n" +
             $"Sounds:     {res.SoundsExported} / {res.SoundsTotal}\n" +
@@ -482,7 +660,7 @@ internal sealed class MainForm : Form
             $"Other JSON: {res.OtherExported}\n" +
             $"Raw (.bin): {res.RawFallbackCount}\n" +
             $"Errors:     {res.Errors.Count}",
-            "Export All Assets",
+            title,
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
@@ -503,10 +681,8 @@ internal sealed class MainForm : Form
         {
             var res = MessageBox.Show(
                 this,
-                $"No backup exists yet for '{Path.GetFileName(destination)}'.\n\n" +
-                $"Create a one-time backup (.bak) before saving?\n" +
-                $"(If Yes, it will be created once and never touched again.)",
-                "Create One-Time Backup?",
+                string.Format(Localization.T("dlg_backup_body"), Path.GetFileName(destination)),
+                Localization.T("dlg_backup_title"),
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
 

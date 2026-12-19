@@ -189,6 +189,45 @@ public sealed class AssetsFileService : IDisposable
         if (string.IsNullOrEmpty(extFileName))
             return false;
 
+        // First, if this document lives inside a .unity3d bundle, check sibling entries inside the same bundle.
+        if (doc.BundleInstance != null)
+        {
+            string bundleCacheKey = $"{doc.FilePath}::{extFileName}";
+            if (_externalDocs.TryGetValue(bundleCacheKey, out extDoc))
+                return true;
+
+            try
+            {
+                var names = doc.BundleInstance.file.GetAllFileNames();
+                for (int i = 0; i < names.Count; i++)
+                {
+                    if (string.Equals(Path.GetFileName(names[i]), extFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var extInst = _manager.LoadAssetsFileFromBundle(doc.BundleInstance, i, loadDeps: false);
+                        if (extInst != null)
+                        {
+                            extDoc = new OpenAssetsDocument
+                            {
+                                FilePath = doc.FilePath,
+                                ContainerKind = UnityContainerKind.Unity3dBundle,
+                                BundleInstance = doc.BundleInstance,
+                                BundleEntryIndex = i,
+                                BundleEntryName = names[i],
+                                Instance = extInst
+                            };
+                            PopulateDocumentMetadataAndEntries(extDoc);
+                            _externalDocs[bundleCacheKey] = extDoc;
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fall through to disk lookup
+            }
+        }
+
         string baseDir = Path.GetDirectoryName(doc.FilePath) ?? string.Empty;
         string candidate = Path.Combine(baseDir, extFileName);
         if (!File.Exists(candidate))
@@ -1520,15 +1559,39 @@ public sealed class AssetsFileService : IDisposable
         return true;
     }
 
-    public BatchExportResult ExportAllMedia(OpenAssetsDocument doc, string outputDirectory)
+    public BatchExportResult ExportAllMedia(
+        OpenAssetsDocument doc,
+        string outputDirectory,
+        IProgress<(int Current, int Total, string CurrentLabel)>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(outputDirectory);
         var result = new BatchExportResult();
+        var createdDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        int totalToExport = 0;
+        foreach (var e in doc.Entries)
+        {
+            if (!e.IsRemoved)
+                totalToExport++;
+        }
+
+        int processed = 0;
+        int reportStep = totalToExport > 500 ? 10 : (totalToExport > 100 ? 5 : 1);
 
         foreach (var entry in doc.Entries)
         {
             if (entry.IsRemoved)
                 continue;
+
+            if (cancellationToken.IsCancellationRequested)
+                break;
+
+            processed++;
+            if (progress != null && (processed == 1 || processed == totalToExport || processed % reportStep == 0))
+            {
+                progress.Report((processed, totalToExport, $"{entry.TypeName} • {entry.Name} (#{entry.PathId})"));
+            }
 
             result.TotalAssets++;
             bool isTex = string.Equals(entry.TypeName, "Texture2D", StringComparison.OrdinalIgnoreCase);
@@ -1544,7 +1607,8 @@ public sealed class AssetsFileService : IDisposable
                 TryExportSingleAsset(doc, entry, out byte[] data, out string ext, out string folder, out bool isRawFallback);
 
                 string targetDir = Path.Combine(outputDirectory, folder);
-                Directory.CreateDirectory(targetDir);
+                if (createdDirs.Add(targetDir))
+                    Directory.CreateDirectory(targetDir);
                 string safeName = SanitizeFileName(entry.Name);
                 string outPath = Path.Combine(targetDir, $"{safeName}_{entry.PathId}{ext}");
                 File.WriteAllBytes(outPath, data);
