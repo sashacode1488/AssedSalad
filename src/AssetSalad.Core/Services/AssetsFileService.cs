@@ -1270,6 +1270,32 @@ public sealed class AssetsFileService : IDisposable
     public bool ReplaceTextureFromImage(OpenAssetsDocument doc, long pathId, string imagePath, TextureFormat format, out string? error)
     {
         error = null;
+        try
+        {
+            ImageResult img;
+            using (var fs = File.OpenRead(imagePath))
+            {
+                img = ImageResult.FromStream(fs, ColorComponents.RedGreenBlueAlpha);
+            }
+            return ReplaceTextureFromRgba(doc, pathId, img.Data, img.Width, img.Height, format, out error);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool ReplaceTextureFromRgba(
+        OpenAssetsDocument doc,
+        long pathId,
+        byte[] rgbaData,
+        int width,
+        int height,
+        TextureFormat format,
+        out string? error)
+    {
+        error = null;
         var root = GetAssetBaseField(doc, pathId);
         if (root == null)
         {
@@ -1279,14 +1305,8 @@ public sealed class AssetsFileService : IDisposable
 
         try
         {
-            ImageResult img;
-            using (var fs = File.OpenRead(imagePath))
-            {
-                img = ImageResult.FromStream(fs, ColorComponents.RedGreenBlueAlpha);
-            }
-
             var texFile = TextureFile.ReadTextureFile(root);
-            texFile.EncodeTextureRaw(img.Data, img.Width, img.Height, format, 1, 100, useBgra: false);
+            texFile.EncodeTextureRaw(rgbaData, width, height, format, 1, 100, useBgra: false);
             texFile.m_StreamData = new TextureFile.StreamingInfo
             {
                 path = string.Empty,

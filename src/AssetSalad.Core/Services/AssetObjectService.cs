@@ -318,6 +318,153 @@ public static class AssetObjectService
         return true;
     }
 
+    public static bool UpdateMaterialTextureSlot(
+        AssetsFileService service,
+        OpenAssetsDocument doc,
+        long pathId,
+        string slotName,
+        int newFileId,
+        long newPathId,
+        out string? error)
+    {
+        error = null;
+        var root = service.GetAssetBaseField(doc, pathId);
+        if (root == null)
+        {
+            error = "Material has no TypeTree/ClassData schema.";
+            return false;
+        }
+
+        var texEnvs = GetNestedField(root, "m_SavedProperties", "m_TexEnvs", "Array");
+        if (texEnvs.IsDummy || texEnvs.Children == null)
+        {
+            error = "Material has no texture slots.";
+            return false;
+        }
+
+        bool found = false;
+        foreach (var item in texEnvs.Children)
+        {
+            if (string.Equals(item["first"].AsString, slotName, StringComparison.Ordinal))
+            {
+                var texPtr = item["second"]["m_Texture"];
+                if (!texPtr.IsDummy)
+                {
+                    texPtr["m_FileID"].AsInt = newFileId;
+                    texPtr["m_PathID"].AsLong = newPathId;
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        if (!found)
+        {
+            error = $"Texture slot '{slotName}' not found.";
+            return false;
+        }
+
+        service.CommitBaseField(doc, pathId, root);
+        return true;
+    }
+
+    public static bool TryReplaceSpriteFromImage(
+        AssetsFileService service,
+        OpenAssetsDocument doc,
+        long spritePathId,
+        string imagePath,
+        AssetsTools.NET.Texture.TextureFormat format,
+        out OpenAssetsDocument? modifiedTexDoc,
+        out long modifiedTexPathId,
+        out string? error)
+    {
+        modifiedTexDoc = null;
+        modifiedTexPathId = 0;
+        error = null;
+
+        if (!TryReadSprite(service, doc, spritePathId, out var spriteInfo, out error) || spriteInfo == null)
+            return false;
+
+        if (spriteInfo.TexturePathId == 0)
+        {
+            error = "Sprite has no linked Texture2D.";
+            return false;
+        }
+
+        OpenAssetsDocument? texDoc = doc;
+        if (spriteInfo.TextureFileId != 0 && !service.TryResolveExternalDocument(doc, spriteInfo.TextureFileId, out texDoc))
+        {
+            error = $"Could not resolve external Texture2D file (m_FileID = {spriteInfo.TextureFileId}).";
+            return false;
+        }
+
+        if (!service.TryDecodeTexturePng(texDoc!, spriteInfo.TexturePathId, out byte[] fullPng, out _, out _, out _))
+        {
+            error = "Could not decode source Texture2D for sprite replacement.";
+            return false;
+        }
+
+        try
+        {
+            var atlas = ImageResult.FromMemory(fullPng, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+            int cw = Math.Clamp((int)Math.Round(spriteInfo.RectW), 1, atlas.Width);
+            int ch = Math.Clamp((int)Math.Round(spriteInfo.RectH), 1, atlas.Height);
+            int left = Math.Clamp((int)Math.Round(spriteInfo.RectX), 0, Math.Max(0, atlas.Width - 1));
+            int top = Math.Clamp(atlas.Height - (int)Math.Round(spriteInfo.RectY + spriteInfo.RectH), 0, Math.Max(0, atlas.Height - 1));
+            cw = Math.Min(cw, atlas.Width - left);
+            ch = Math.Min(ch, atlas.Height - top);
+
+            // Full-texture sprite: replace the Texture2D directly
+            if (left == 0 && top == 0 && cw == atlas.Width && ch == atlas.Height)
+            {
+                bool ok = service.ReplaceTextureFromImage(texDoc!, spriteInfo.TexturePathId, imagePath, format, out error);
+                if (ok)
+                {
+                    modifiedTexDoc = texDoc;
+                    modifiedTexPathId = spriteInfo.TexturePathId;
+                }
+                return ok;
+            }
+
+            ImageResult srcImg;
+            using (var fs = File.OpenRead(imagePath))
+            {
+                srcImg = ImageResult.FromStream(fs, StbImageSharp.ColorComponents.RedGreenBlueAlpha);
+            }
+
+            // Blit (with nearest-neighbor resize if dimensions differ) into the sprite's atlas rect
+            for (int y = 0; y < ch; y++)
+            {
+                int sy = Math.Clamp((int)((long)y * srcImg.Height / ch), 0, srcImg.Height - 1);
+                int dstRow = (top + y) * atlas.Width;
+                int srcRow = sy * srcImg.Width;
+                for (int x = 0; x < cw; x++)
+                {
+                    int sx = Math.Clamp((int)((long)x * srcImg.Width / cw), 0, srcImg.Width - 1);
+                    int dstOff = (dstRow + left + x) * 4;
+                    int srcOff = (srcRow + sx) * 4;
+                    atlas.Data[dstOff] = srcImg.Data[srcOff];
+                    atlas.Data[dstOff + 1] = srcImg.Data[srcOff + 1];
+                    atlas.Data[dstOff + 2] = srcImg.Data[srcOff + 2];
+                    atlas.Data[dstOff + 3] = srcImg.Data[srcOff + 3];
+                }
+            }
+
+            bool replaced = service.ReplaceTextureFromRgba(texDoc!, spriteInfo.TexturePathId, atlas.Data, atlas.Width, atlas.Height, format, out error);
+            if (replaced)
+            {
+                modifiedTexDoc = texDoc;
+                modifiedTexPathId = spriteInfo.TexturePathId;
+            }
+            return replaced;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     public static bool TryReadAnimationClip(
         AssetsFileService service,
         OpenAssetsDocument doc,

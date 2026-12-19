@@ -43,6 +43,8 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private readonly PictureBox _spritePictureBox;
     private readonly Label _spriteInfoLabel;
     private readonly Button _exportSpritePngButton;
+    private readonly Button _replaceSpriteButton;
+    private readonly ComboBox _spriteFormatCombo;
     private readonly Button _openSpriteTextureButton;
     private SpriteInfo? _currentSpriteInfo;
 
@@ -64,6 +66,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private readonly MeshPreviewControl _meshPreviewControl;
     private readonly Label _meshInfoLabel;
     private readonly Button _exportObjButton;
+    private readonly Button _importObjButton;
 
     // 6. TextAsset
     private readonly Panel _textPanel;
@@ -78,6 +81,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private readonly Button _matApplyButton;
     private readonly DoubleBufferedListView _matTexturesList;
     private readonly Button _matOpenTextureButton;
+    private readonly Button _matSwapTextureButton;
     private readonly FlowLayoutPanel _matColorsFlow;
     private readonly DataGridView _matFloatsGrid;
     private readonly Dictionary<string, (float R, float G, float B, float A)> _matColorEdits = new();
@@ -365,11 +369,11 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         _emptySelectionPanel = BuildEmptySelectionPanel();
         (_texturePanel, _texturePictureBox, _textureInfoLabel, _replaceTextureButton, _texFormatCombo, _exportPngButton) = BuildTexturePanel();
-        (_spritePanel, _spritePictureBox, _spriteInfoLabel, _exportSpritePngButton, _openSpriteTextureButton) = BuildSpritePanel();
+        (_spritePanel, _spritePictureBox, _spriteInfoLabel, _replaceSpriteButton, _spriteFormatCombo, _exportSpritePngButton, _openSpriteTextureButton) = BuildSpritePanel();
         (_audioPanel, _audioInfoLabel, _playAudioButton, _stopAudioButton, _replaceAudioButton, _exportWavButton, _exportFsbButton) = BuildAudioPanel();
-        (_meshPanel, _meshPreviewControl, _meshInfoLabel, _exportObjButton) = BuildMeshPanel();
+        (_meshPanel, _meshPreviewControl, _meshInfoLabel, _importObjButton, _exportObjButton) = BuildMeshPanel();
         (_textPanel, _textEditorBox, _applyTextButton, _importTextButton, _exportTextButton) = BuildTextPanel();
-        (_materialPanel, _matKeywordsBox, _matApplyButton, _matTexturesList, _matOpenTextureButton, _matColorsFlow, _matFloatsGrid) = BuildMaterialPanel();
+        (_materialPanel, _matKeywordsBox, _matApplyButton, _matTexturesList, _matOpenTextureButton, _matSwapTextureButton, _matColorsFlow, _matFloatsGrid) = BuildMaterialPanel();
         (_animPanel, _animSummaryLabel, _animSampleRateBox, _animWrapModeBox, _animLoopCheck, _animApplyButton, _animExportJsonButton) = BuildAnimationPanel();
         (_gameObjectPanel, _goNameBox, _goActiveCheck, _goLayerBox, _goTagBox, _goApplyButton, _goComponentsList, _goOpenComponentButton, _goPreviewMesh, _goPreviewPicture, _goPreviewParticle, _goPreviewInfoLabel, _goPreviewEmptyLabel) = BuildGameObjectPanel();
         _transformPanel = BuildTransformPanel(out _trInfoLabel, out _trApplyButton, out _trOpenGoButton);
@@ -456,11 +460,22 @@ internal sealed class DocumentWorkspaceControl : UserControl
         return (panel, pictureBox, infoLabel, replaceBtn, formatCombo, exportBtn);
     }
 
-    private (Panel panel, PictureBox pictureBox, Label infoLabel, Button exportBtn, Button openTexBtn) BuildSpritePanel()
+    private (Panel panel, PictureBox pictureBox, Label infoLabel, Button replaceBtn, ComboBox formatCombo, Button exportBtn, Button openTexBtn) BuildSpritePanel()
     {
         var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
         var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(8) };
 
+        var replaceBtn = new Button { Text = "Replace Sprite...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        replaceBtn.Click += (_, _) => ReplaceCurrentSpriteFromFile();
+        var formatCombo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 85,
+            Margin = new Padding(4, 4, 6, 0),
+            Enabled = false
+        };
+        formatCombo.Items.AddRange(new object[] { "RGBA32", "DXT5", "DXT1" });
+        formatCombo.SelectedIndex = 0;
         var exportBtn = new Button { Text = "Export Sprite PNG...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
         exportBtn.Click += (_, _) => ExportSpritePng();
         var openTexBtn = new Button { Text = "Open Source Texture", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
@@ -470,7 +485,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
                 SelectAssetByPathId(_currentSpriteInfo.TexturePathId);
         };
         var infoLabel = new Label { AutoSize = true, Margin = new Padding(10, 7, 4, 0) };
-        bottomBar.Controls.AddRange(new Control[] { exportBtn, openTexBtn, infoLabel });
+        bottomBar.Controls.AddRange(new Control[] { replaceBtn, formatCombo, exportBtn, openTexBtn, infoLabel });
 
         var pictureBox = new PictureBox
         {
@@ -481,7 +496,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         panel.Controls.Add(pictureBox);
         panel.Controls.Add(bottomBar);
-        return (panel, pictureBox, infoLabel, exportBtn, openTexBtn);
+        return (panel, pictureBox, infoLabel, replaceBtn, formatCombo, exportBtn, openTexBtn);
     }
 
     private (Panel panel, Label infoLabel, Button playBtn, Button stopBtn, Button replaceBtn, Button exportWavBtn, Button exportFsbBtn) BuildAudioPanel()
@@ -525,12 +540,14 @@ internal sealed class DocumentWorkspaceControl : UserControl
         return (panel, infoLabel, playBtn, stopBtn, replaceBtn, exportWavBtn, exportFsbBtn);
     }
 
-    private (Panel panel, MeshPreviewControl preview, Label infoLabel, Button exportBtn) BuildMeshPanel()
+    private (Panel panel, MeshPreviewControl preview, Label infoLabel, Button importBtn, Button exportBtn) BuildMeshPanel()
     {
         var panel = new Panel { Dock = DockStyle.Fill, Visible = false };
         var preview = new MeshPreviewControl { Dock = DockStyle.Fill };
 
         var bottomBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(6) };
+        var importBtn = new Button { Text = "Import .obj...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        importBtn.Click += (_, _) => ImportCurrentMeshObj();
         var exportBtn = new Button { Text = "Export .obj...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
         exportBtn.Click += (_, _) => ExportCurrentMeshObj();
         var resetBtn = new Button { Text = "Reset View", AutoSize = true, Padding = new Padding(8, 3, 8, 3) };
@@ -543,10 +560,10 @@ internal sealed class DocumentWorkspaceControl : UserControl
         lightCheck.CheckedChanged += (_, _) => preview.EnableLighting = lightCheck.Checked;
         var infoLabel = new Label { AutoSize = true, Margin = new Padding(8, 7, 4, 0) };
 
-        bottomBar.Controls.AddRange(new Control[] { exportBtn, resetBtn, wireCheck, solidCheck, lightCheck, infoLabel });
+        bottomBar.Controls.AddRange(new Control[] { importBtn, exportBtn, resetBtn, wireCheck, solidCheck, lightCheck, infoLabel });
         panel.Controls.Add(preview);
         panel.Controls.Add(bottomBar);
-        return (panel, preview, infoLabel, exportBtn);
+        return (panel, preview, infoLabel, importBtn, exportBtn);
     }
 
     private (Panel panel, TextBox editor, Button applyBtn, Button importBtn, Button exportBtn) BuildTextPanel()
@@ -584,6 +601,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         Button applyBtn,
         DoubleBufferedListView texList,
         Button openTexBtn,
+        Button swapTexBtn,
         FlowLayoutPanel colorsFlow,
         DataGridView floatsGrid) BuildMaterialPanel()
     {
@@ -617,7 +635,9 @@ internal sealed class DocumentWorkspaceControl : UserControl
         var texHdr = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
         texHdr.Controls.Add(new Label { Text = "Texture Slots:", AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold), Margin = new Padding(0, 4, 8, 0) });
         var openTexBtn = new Button { Text = "Open Texture", AutoSize = true, Enabled = false };
-        texHdr.Controls.Add(openTexBtn);
+        var swapTexBtn = new Button { Text = "Swap Texture...", AutoSize = true, Enabled = false };
+        swapTexBtn.Click += (_, _) => SwapSelectedMaterialTexture();
+        texHdr.Controls.AddRange(new Control[] { openTexBtn, swapTexBtn });
 
         var texList = new DoubleBufferedListView
         {
@@ -631,9 +651,11 @@ internal sealed class DocumentWorkspaceControl : UserControl
         texList.Columns.Add("Texture", 260);
         texList.SelectedIndexChanged += (_, _) =>
         {
-            openTexBtn.Enabled = texList.SelectedItems.Count > 0 &&
+            bool hasSlot = texList.SelectedItems.Count > 0 && texList.SelectedItems[0].Tag is MaterialTextureSlot;
+            openTexBtn.Enabled = hasSlot &&
                 texList.SelectedItems[0].Tag is MaterialTextureSlot slot &&
                 slot.FileId == 0 && slot.PathId != 0;
+            swapTexBtn.Enabled = hasSlot && _selectedEntry?.IsRemoved == false;
         };
         void OpenSelectedMatTex()
         {
@@ -671,7 +693,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         layout.Controls.Add(floatsGrid, 0, 4);
         panel.Controls.Add(layout);
 
-        return (panel, keywordsBox, applyBtn, texList, openTexBtn, colorsFlow, floatsGrid);
+        return (panel, keywordsBox, applyBtn, texList, openTexBtn, swapTexBtn, colorsFlow, floatsGrid);
     }
 
     private (Panel panel, Label summary, TextBox rateBox, TextBox wrapBox, CheckBox loopCheck, Button applyBtn, Button exportJsonBtn) BuildAnimationPanel()
@@ -701,7 +723,9 @@ internal sealed class DocumentWorkspaceControl : UserControl
         applyBtn.Click += (_, _) => ApplyAnimationEdits();
         var exportJsonBtn = new Button { Text = "Export Animation (.anim.json)...", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
         exportJsonBtn.Click += (_, _) => ExportAnimationJson();
-        btnRow.Controls.AddRange(new Control[] { applyBtn, exportJsonBtn });
+        var importJsonBtn = new Button { Text = "Import JSON...", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        importJsonBtn.Click += (_, _) => ImportSelectedJson();
+        btnRow.Controls.AddRange(new Control[] { applyBtn, exportJsonBtn, importJsonBtn });
         layout.SetColumnSpan(btnRow, 2);
         layout.Controls.Add(btnRow, 0, 4);
 
@@ -1378,6 +1402,8 @@ internal sealed class DocumentWorkspaceControl : UserControl
             AssetObjectService.TryReadSprite(_service, Document, entry.PathId, out var spriteInfo, out _) && spriteInfo != null)
         {
             _currentSpriteInfo = spriteInfo;
+            _replaceSpriteButton.Enabled = !entry.IsRemoved && spriteInfo.TexturePathId != 0;
+            _spriteFormatCombo.Enabled = !entry.IsRemoved && spriteInfo.TexturePathId != 0;
             _openSpriteTextureButton.Enabled = spriteInfo.TextureFileId == 0 && spriteInfo.TexturePathId != 0;
             if (spriteInfo.CroppedPngBytes != null)
             {
@@ -1433,12 +1459,14 @@ internal sealed class DocumentWorkspaceControl : UserControl
             if (meshField != null && MeshExportService.TryExtractPreviewData(Document, meshField, out var previewData, out meshErr) && previewData != null)
             {
                 _meshPreviewControl.SetMesh(previewData);
+                _importObjButton.Enabled = !entry.IsRemoved;
                 _exportObjButton.Enabled = !entry.IsRemoved;
                 _meshInfoLabel.Text = $"Verts: {previewData.Vertices.Length:N0}  •  Tris: {previewData.TriangleIndices.Length / 3:N0}";
             }
             else
             {
                 _meshPreviewControl.SetMesh(null);
+                _importObjButton.Enabled = !entry.IsRemoved && meshField != null;
                 _exportObjButton.Enabled = false;
                 _meshInfoLabel.Text = $"Cannot preview mesh: {meshErr ?? "no schema"}";
             }
@@ -1557,6 +1585,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
             _matTexturesList.EndUpdate();
         }
         _matOpenTextureButton.Enabled = false;
+        _matSwapTextureButton.Enabled = false;
 
         _matColorEdits.Clear();
         _matColorsFlow.Controls.Clear();
@@ -2731,6 +2760,131 @@ internal sealed class DocumentWorkspaceControl : UserControl
         };
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
         File.WriteAllText(sfd.FileName, obj, Encoding.UTF8);
+    }
+
+    private void ImportCurrentMeshObj()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace Mesh '{_selectedEntry.Name}' from OBJ",
+            Filter = "Wavefront OBJ (*.obj)|*.obj|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        bool ok = MeshImportService.TryReplaceMeshFromObj(_service, Document, _selectedEntry.PathId, ofd.FileName, out string? error);
+        CommitAndRefreshSelected(ok, error, "Import Mesh Error");
+    }
+
+    private void ReplaceCurrentSpriteFromFile()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved || _currentSpriteInfo == null) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = $"Replace Sprite '{_selectedEntry.Name}'",
+            Filter = "Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.tga)|*.png;*.jpg;*.jpeg;*.bmp;*.tga|All Files (*.*)|*.*"
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+        TextureFormat format = _spriteFormatCombo.SelectedItem?.ToString() switch
+        {
+            "DXT5" => TextureFormat.DXT5,
+            "DXT1" => TextureFormat.DXT1,
+            _ => TextureFormat.RGBA32
+        };
+
+        bool ok = AssetObjectService.TryReplaceSpriteFromImage(
+            _service,
+            Document,
+            _selectedEntry.PathId,
+            ofd.FileName,
+            format,
+            out var modTexDoc,
+            out long modTexPathId,
+            out string? error);
+
+        if (ok && modTexDoc == Document && modTexPathId != 0)
+        {
+            int idx = _filteredEntries.FindIndex(e => e.PathId == modTexPathId);
+            if (idx >= 0)
+                _assetListView.RedrawItems(idx, idx, invalidateOnly: false);
+        }
+        CommitAndRefreshSelected(ok, error, "Replace Sprite Error");
+    }
+
+    private void SwapSelectedMaterialTexture()
+    {
+        if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        if (_matTexturesList.SelectedItems.Count == 0 ||
+            _matTexturesList.SelectedItems[0].Tag is not MaterialTextureSlot slot)
+            return;
+
+        var textures = Document.Entries
+            .Where(e => string.Equals(e.TypeName, "Texture2D", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (textures.Count == 0)
+        {
+            MessageBox.Show(this, "No Texture2D assets found in this file.", "Swap Texture", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dlg = new Form
+        {
+            Text = $"Select Texture2D for slot '{slot.SlotName}'",
+            Size = new Size(420, 480),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.SizableToolWindow
+        };
+        var searchBox = new TextBox { Dock = DockStyle.Top, PlaceholderText = "Search Texture2D..." };
+        var list = new ListBox { Dock = DockStyle.Fill };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(6) };
+        var okBtn = new Button { Text = "Assign", DialogResult = DialogResult.OK, AutoSize = true, Enabled = false };
+        var clearBtn = new Button { Text = "Clear (None)", AutoSize = true };
+        var cancelBtn = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        bottom.Controls.AddRange(new Control[] { cancelBtn, okBtn, clearBtn });
+
+        void FillList()
+        {
+            string q = searchBox.Text.Trim();
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (var tex in textures)
+            {
+                if (q.Length == 0 || tex.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || tex.PathId.ToString(CultureInfo.InvariantCulture).Contains(q))
+                    list.Items.Add(tex);
+            }
+            list.EndUpdate();
+            okBtn.Enabled = list.SelectedItem != null;
+        }
+        list.DisplayMember = nameof(AssetEntry.Name);
+        list.SelectedIndexChanged += (_, _) => okBtn.Enabled = list.SelectedItem != null;
+        list.DoubleClick += (_, _) => { if (list.SelectedItem != null) { dlg.DialogResult = DialogResult.OK; dlg.Close(); } };
+        searchBox.TextChanged += (_, _) => FillList();
+        bool clearRequested = false;
+        clearBtn.Click += (_, _) => { clearRequested = true; dlg.DialogResult = DialogResult.OK; dlg.Close(); };
+
+        FillList();
+        dlg.Controls.Add(list);
+        dlg.Controls.Add(searchBox);
+        dlg.Controls.Add(bottom);
+        dlg.AcceptButton = okBtn;
+        dlg.CancelButton = cancelBtn;
+
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        long newPathId = clearRequested ? 0 : (list.SelectedItem as AssetEntry)?.PathId ?? 0;
+        bool ok = AssetObjectService.UpdateMaterialTextureSlot(
+            _service,
+            Document,
+            _selectedEntry.PathId,
+            slot.SlotName,
+            newFileId: 0,
+            newPathId: newPathId,
+            out string? error);
+        CommitAndRefreshSelected(ok, error, "Swap Texture Error");
     }
 
     private void ExportAnimationJson()

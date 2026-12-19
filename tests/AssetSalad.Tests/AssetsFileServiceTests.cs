@@ -831,6 +831,101 @@ public sealed class AssetsFileServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public void MeshImportService_ReplacesMeshFromObjAndPersists()
+    {
+        string grannyAssets3 = @"D:\Soft\Granny 1.2.1\Granny_Data\sharedassets3.assets";
+        string tpkPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "AssetSalad.App", "Resources", "classdata.tpk"));
+        if (!File.Exists(grannyAssets3) || !File.Exists(tpkPath))
+            return;
+
+        string tempAssets = Path.Combine(_tempDir, "mesh_import_test.assets");
+        File.Copy(grannyAssets3, tempAssets);
+
+        string objPath = Path.Combine(_tempDir, "quad.obj");
+        File.WriteAllText(objPath, """
+            v -1 -1 0
+            v  1 -1 0
+            v  1  1 0
+            v -1  1 0
+            vt 0 0
+            vt 1 0
+            vt 1 1
+            vt 0 1
+            f 1/1 2/2 3/3 4/4
+            """);
+
+        long meshId;
+        using (var service = new AssetsFileService())
+        {
+            service.LoadClassPackage(tpkPath);
+            var doc = service.OpenAssetsFile(tempAssets);
+            meshId = doc.Entries.First(e => e.TypeName == "Mesh").PathId;
+
+            Assert.True(MeshImportService.TryReplaceMeshFromObj(service, doc, meshId, objPath, out string? err), err);
+            service.SaveDocument(doc);
+        }
+
+        using (var verify = new AssetsFileService())
+        {
+            verify.LoadClassPackage(tpkPath);
+            var doc2 = verify.OpenAssetsFile(tempAssets);
+            var field = verify.GetAssetBaseField(doc2, meshId)!;
+            Assert.True(MeshExportService.TryExtractPreviewData(doc2, field, out var preview, out string? pErr), pErr);
+            Assert.Equal(4, preview!.Vertices.Length);
+            Assert.Equal(6, preview.TriangleIndices.Length);
+            Assert.NotNull(preview.Uv0);
+            Assert.Equal(4, preview.Uv0!.Length);
+        }
+    }
+
+    [Fact]
+    public void UpdateMaterialTextureSlot_UpdatesPPtrAndPersists()
+    {
+        string grannyAssets3 = @"D:\Soft\Granny 1.2.1\Granny_Data\sharedassets3.assets";
+        string tpkPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "AssetSalad.App", "Resources", "classdata.tpk"));
+        if (!File.Exists(grannyAssets3) || !File.Exists(tpkPath))
+            return;
+
+        string tempAssets = Path.Combine(_tempDir, "mat_swap_test.assets");
+        File.Copy(grannyAssets3, tempAssets);
+
+        long matId = 0;
+        string? slotName = null;
+        const long newTexPathId = 424242L;
+
+        using (var service = new AssetsFileService())
+        {
+            service.LoadClassPackage(tpkPath);
+            var doc = service.OpenAssetsFile(tempAssets);
+            foreach (var entry in doc.Entries.Where(e => e.TypeName == "Material"))
+            {
+                if (AssetObjectService.TryReadMaterial(service, doc, entry.PathId, out var mat) &&
+                    mat != null && mat.Textures.Count > 0)
+                {
+                    matId = entry.PathId;
+                    slotName = mat.Textures[0].SlotName;
+                    break;
+                }
+            }
+            Assert.NotEqual(0L, matId);
+            Assert.NotNull(slotName);
+
+            Assert.True(AssetObjectService.UpdateMaterialTextureSlot(service, doc, matId, slotName!, 0, newTexPathId, out string? err), err);
+            service.SaveDocument(doc);
+        }
+
+        using (var verify = new AssetsFileService())
+        {
+            verify.LoadClassPackage(tpkPath);
+            var doc2 = verify.OpenAssetsFile(tempAssets);
+            Assert.True(AssetObjectService.TryReadMaterial(verify, doc2, matId, out var mat2) && mat2 != null);
+            var slot = mat2!.Textures.First(t => t.SlotName == slotName);
+            Assert.Equal(0, slot.FileId);
+            Assert.Equal(newTexPathId, slot.PathId);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))
