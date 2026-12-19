@@ -164,6 +164,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private readonly TextBox _hexBox;
     private readonly Button _exportRawButton;
     private readonly Button _importRawButton;
+    private readonly Button _exportJsonButton;
     private readonly Button _importJsonButton;
     private readonly Button _removeAssetButton;
 
@@ -289,6 +290,45 @@ internal sealed class DocumentWorkspaceControl : UserControl
             e.Item = item;
         };
         _assetListView.SelectedIndexChanged += (_, _) => OnAssetSelected();
+        var listContextMenu = new ContextMenuStrip();
+        var ctxExport = new ToolStripMenuItem("Export...", null, (_, _) => ExportSelectedAssetSmart());
+        var ctxExportJson = new ToolStripMenuItem("Export JSON...", null, (_, _) => ExportSelectedJson());
+        var ctxImportJson = new ToolStripMenuItem("Import JSON...", null, (_, _) => ImportSelectedJson());
+        var ctxClone = new ToolStripMenuItem("Clone Asset", null, (_, _) => CloneSelectedAsset());
+        var ctxRevert = new ToolStripMenuItem("Revert Asset", null, (_, _) => RevertSelectedAsset());
+        var ctxExportRaw = new ToolStripMenuItem("Export Raw (.bin)...", null, (_, _) => ExportSelectedRaw());
+        var ctxImportRaw = new ToolStripMenuItem("Import Raw (.bin)...", null, (_, _) => ImportSelectedRaw());
+        var ctxRemove = new ToolStripMenuItem("Mark Removed", null, (_, _) => MarkSelectedRemoved());
+        listContextMenu.Items.AddRange(new ToolStripItem[]
+        {
+            ctxExport,
+            new ToolStripSeparator(),
+            ctxExportJson,
+            ctxImportJson,
+            new ToolStripSeparator(),
+            ctxClone,
+            ctxRevert,
+            new ToolStripSeparator(),
+            ctxExportRaw,
+            ctxImportRaw,
+            new ToolStripSeparator(),
+            ctxRemove
+        });
+        listContextMenu.Opening += (_, e) =>
+        {
+            bool has = _selectedEntry != null;
+            bool editable = has && !_selectedEntry!.IsRemoved;
+            ctxExport.Enabled = has;
+            ctxExportJson.Enabled = has;
+            ctxImportJson.Enabled = editable;
+            ctxClone.Enabled = editable;
+            ctxRevert.Enabled = has && (_selectedEntry!.IsModified || _selectedEntry.IsRemoved);
+            ctxExportRaw.Enabled = has;
+            ctxImportRaw.Enabled = editable;
+            ctxRemove.Enabled = editable;
+            if (!has) e.Cancel = true;
+        };
+        _assetListView.ContextMenuStrip = listContextMenu;
 
         leftLayout.Controls.Add(filterBar, 0, 0);
         leftLayout.Controls.Add(_assetListView, 0, 1);
@@ -381,7 +421,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         (_fontPanel, _fontInfoLabel, _fontExportBtn, _fontReplaceBtn) = BuildFontPanel();
         (_videoPanel, _videoInfoLabel, _videoPlayBtn, _videoExportBtn, _videoReplaceBtn) = BuildVideoPanel();
         (_particlePanel, _particlePreviewControl, _particleInfoLabel) = BuildParticlePanel();
-        (_advancedPanel, _advancedTabs, _propsTab, _hexTab, _schemaNoticeLabel, _propertyTree, _selectedFieldLabel, _fieldValueBox, _applyFieldButton, _addArrayItemButton, _removeArrayItemButton, _jumpPptrButton, _hexBox, _exportRawButton, _importRawButton, _importJsonButton, _removeAssetButton) = BuildAdvancedPanel();
+        (_advancedPanel, _advancedTabs, _propsTab, _hexTab, _schemaNoticeLabel, _propertyTree, _selectedFieldLabel, _fieldValueBox, _applyFieldButton, _addArrayItemButton, _removeArrayItemButton, _jumpPptrButton, _hexBox, _exportRawButton, _importRawButton, _exportJsonButton, _importJsonButton, _removeAssetButton) = BuildAdvancedPanel();
 
         _contentHost.Controls.AddRange(new Control[]
         {
@@ -996,6 +1036,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         TextBox hexBox,
         Button exportRawBtn,
         Button importRawBtn,
+        Button exportJsonBtn,
         Button importJsonBtn,
         Button removeAssetBtn) BuildAdvancedPanel()
     {
@@ -1101,11 +1142,13 @@ internal sealed class DocumentWorkspaceControl : UserControl
         exportRawBtn.Click += (_, _) => ExportSelectedRaw();
         var importRawBtn = new Button { Text = "Import .bin...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
         importRawBtn.Click += (_, _) => ImportSelectedRaw();
+        var exportJsonBtn = new Button { Text = "Export JSON...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
+        exportJsonBtn.Click += (_, _) => ExportSelectedJson();
         var importJsonBtn = new Button { Text = "Import JSON...", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
         importJsonBtn.Click += (_, _) => ImportSelectedJson();
         var removeAssetBtn = new Button { Text = "Mark Removed", AutoSize = true, Padding = new Padding(8, 3, 8, 3), Enabled = false };
         removeAssetBtn.Click += (_, _) => MarkSelectedRemoved();
-        hexBottomBar.Controls.AddRange(new Control[] { exportRawBtn, importRawBtn, importJsonBtn, removeAssetBtn });
+        hexBottomBar.Controls.AddRange(new Control[] { exportRawBtn, importRawBtn, exportJsonBtn, importJsonBtn, removeAssetBtn });
 
         hexLayout.Controls.Add(hexBox, 0, 0);
         hexLayout.Controls.Add(hexBottomBar, 0, 1);
@@ -1115,7 +1158,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
         tabs.SelectedIndexChanged += (_, _) => EnsureCurrentAdvancedTabLoaded();
 
         panel.Controls.Add(tabs);
-        return (panel, tabs, propsTab, hexTab, schemaNotice, propTree, fieldLabel, fieldValueBox, applyFieldBtn, addArrayItemBtn, removeArrayItemBtn, jumpPptrBtn, hexBox, exportRawBtn, importRawBtn, importJsonBtn, removeAssetBtn);
+        return (panel, tabs, propsTab, hexTab, schemaNotice, propTree, fieldLabel, fieldValueBox, applyFieldBtn, addArrayItemBtn, removeArrayItemBtn, jumpPptrBtn, hexBox, exportRawBtn, importRawBtn, exportJsonBtn, importJsonBtn, removeAssetBtn);
     }
 
     public void RefreshWorkspaceAfterSaveOrReload()
@@ -1343,6 +1386,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
 
         _exportRawButton.Enabled = true;
         _importRawButton.Enabled = !entry.IsRemoved;
+        _exportJsonButton.Enabled = true;
         _importJsonButton.Enabled = !entry.IsRemoved;
         _removeAssetButton.Enabled = !entry.IsRemoved;
 
@@ -2401,9 +2445,50 @@ internal sealed class DocumentWorkspaceControl : UserControl
         DocumentChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public static bool SuppressWarnings { get; set; }
+
+    private static readonly Dictionary<string, string> RiskyAssetTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["TerrainData"] = "Contains large binary heightmaps, splat masks, and instanced tree/detail data.",
+        ["Shader"] = "Contains compiled GPU bytecode and keyword variants; editing directly usually breaks rendering.",
+        ["ComputeShader"] = "Contains compiled compute GPU bytecode that cannot be safely patched in-place.",
+        ["ShaderVariantCollection"] = "Engine-generated shader variant index.",
+        ["LightingDataAsset"] = "Baked scene lighting data (octrees and spherical harmonics).",
+        ["LightProbes"] = "Baked light probe coefficients for scene lighting.",
+        ["NavMeshData"] = "Baked binary navigation mesh generated by Unity.",
+        ["AnimatorController"] = "Compiled into flat CRC32 state-machine hashes; one mismatch can lock characters in T-pose.",
+        ["ResourceManager"] = "Core engine path-to-asset index; a bad reference can crash the game on startup.",
+        ["PreloadData"] = "Internal preload dependency table used during scene/bundle loading.",
+        ["BuildSettings"] = "Core player build configuration and scene list.",
+        ["MonoManager"] = "Internal script execution order and runtime manager data.",
+        ["MonoScript"] = "Only stores (Assembly, Namespace, ClassName); code lives in Managed/*.dll, not in .assets.",
+        ["Texture3D"] = "Often stores volumetric fog or LUT lookup tables sensitive to raw changes.",
+        ["Cubemap"] = "Baked reflection/skybox probe data.",
+        ["RenderTexture"] = "Engine render target configuration."
+    };
+
+    private bool ConfirmRiskyAssetEdit(AssetEntry entry, string action)
+    {
+        if (SuppressWarnings || !RiskyAssetTypes.TryGetValue(entry.TypeName, out string? reason))
+            return true;
+
+        var res = MessageBox.Show(
+            this,
+            $"AssetSalad does not recommend modifying or replacing '{entry.TypeName}' assets ({entry.Name} #{entry.PathId}).\n\n" +
+            $"{reason}\n\n" +
+            $"Are you sure you want to continue with '{action}'?",
+            $"Not Recommended — {entry.TypeName}",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+
+        return res == DialogResult.Yes;
+    }
+
     private void ApplySelectedFieldEdit()
     {
         if (_selectedEntry == null || _selectedPropertyNode == null) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Edit Property")) return;
         _pendingPropertyPath = _selectedPropertyNode.PathIndices;
         bool ok = _service.UpdateFieldValue(Document, _selectedEntry.PathId, _selectedPropertyNode.PathIndices, _fieldValueBox.Text, out string? error);
         CommitAndRefreshSelected(ok, error, "Edit Error");
@@ -2412,6 +2497,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private void AddSelectedArrayItem()
     {
         if (_selectedEntry == null || _selectedArrayNode == null) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Add Array Item")) return;
         string? initialStr = _selectedArrayElementIndex < 0 ? _fieldValueBox.Text : null;
         _pendingPropertyPath = _selectedArrayNode.PathIndices;
         bool ok = _service.AddArrayElement(Document, _selectedEntry.PathId, _selectedArrayNode.PathIndices, initialStr, out string? error);
@@ -2421,6 +2507,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     private void RemoveSelectedArrayItem()
     {
         if (_selectedEntry == null || _selectedArrayNode == null || _selectedArrayElementIndex < 0) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Remove Array Item")) return;
         _pendingPropertyPath = _selectedArrayNode.PathIndices;
         bool ok = _service.RemoveArrayElement(Document, _selectedEntry.PathId, _selectedArrayNode.PathIndices, _selectedArrayElementIndex, out string? error);
         CommitAndRefreshSelected(ok, error, "Remove Array Item Error");
@@ -2516,6 +2603,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     public void ImportSelectedRaw()
     {
         if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Import Raw (.bin)")) return;
         using var ofd = new OpenFileDialog
         {
             Title = "Import Raw Asset Bytes",
@@ -2528,9 +2616,32 @@ internal sealed class DocumentWorkspaceControl : UserControl
         CommitAndRefreshSelected(true, null, string.Empty);
     }
 
+    public void ExportSelectedJson()
+    {
+        if (_selectedEntry == null) return;
+        var baseField = _service.GetAssetBaseField(Document, _selectedEntry.PathId);
+        if (baseField == null)
+        {
+            MessageBox.Show(this, "Could not deserialize this asset into a JSON parameter tree (no TypeTree / schema available).", "Export JSON Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = $"Export JSON from '{_selectedEntry.Name}' (#{_selectedEntry.PathId})",
+            Filter = "JSON Files (*.json)|*.json|All Files (*.*)|*.*",
+            FileName = $"{SanitizeFileName(_selectedEntry.Name)}_{_selectedEntry.PathId}.json"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        string json = AssetJsonExporter.SerializeToJson(baseField);
+        File.WriteAllText(sfd.FileName, json);
+    }
+
     public void ImportSelectedJson()
     {
         if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Import JSON")) return;
         using var ofd = new OpenFileDialog
         {
             Title = $"Import JSON into '{_selectedEntry.Name}' (#{_selectedEntry.PathId})",
@@ -2561,6 +2672,7 @@ internal sealed class DocumentWorkspaceControl : UserControl
     public void MarkSelectedRemoved()
     {
         if (_selectedEntry == null || _selectedEntry.IsRemoved) return;
+        if (!ConfirmRiskyAssetEdit(_selectedEntry, "Mark Removed")) return;
         var confirm = MessageBox.Show(
             this,
             $"Mark '{_selectedEntry.Name}' (#{_selectedEntry.PathId}) as removed when saving?",

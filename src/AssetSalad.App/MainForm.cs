@@ -6,6 +6,7 @@ namespace AssetSalad.App;
 internal sealed class MainForm : Form
 {
     private readonly AssetsFileService _service = new();
+    private readonly HashSet<string> _declinedBackups = new(StringComparer.OrdinalIgnoreCase);
     private readonly TabControl _documentsTabControl;
     private readonly StatusStrip _statusStrip;
     private readonly ToolStripStatusLabel _statusMainLabel;
@@ -19,13 +20,16 @@ internal sealed class MainForm : Form
     private ToolStripMenuItem _closeTabMenuItem = null!;
     private ToolStripMenuItem _revertAssetMenuItem = null!;
     private ToolStripMenuItem _cloneAssetMenuItem = null!;
+    private ToolStripMenuItem _exportJsonMenuItem = null!;
     private ToolStripMenuItem _importJsonMenuItem = null!;
     private ToolStripMenuItem _exportRawMenuItem = null!;
     private ToolStripMenuItem _importRawMenuItem = null!;
     private ToolStripMenuItem _removeAssetMenuItem = null!;
 
     private ToolStripButton _saveToolButton = null!;
+    private ToolStripButton _revertAllToolButton = null!;
     private ToolStripButton _exportAllToolButton = null!;
+    private bool _suppressWarnings;
 
     public MainForm(string[]? initialFiles = null)
     {
@@ -110,6 +114,16 @@ internal sealed class MainForm : Form
             CheckOnClick = true
         };
         autoBackupItem.CheckedChanged += (_, _) => _service.AutoBackupOnSave = autoBackupItem.Checked;
+        var suppressWarningsItem = new ToolStripMenuItem("Disable &Warnings (Not Recommended)")
+        {
+            Checked = _suppressWarnings,
+            CheckOnClick = true
+        };
+        suppressWarningsItem.CheckedChanged += (_, _) =>
+        {
+            _suppressWarnings = suppressWarningsItem.Checked;
+            DocumentWorkspaceControl.SuppressWarnings = _suppressWarnings;
+        };
         var loadTpkItem = new ToolStripMenuItem("Load &ClassData (.tpk)...", null, (_, _) => LoadClassPackageDialog());
         _closeTabMenuItem = new ToolStripMenuItem("&Close Tab", null, (_, _) => CloseCurrentTab())
         {
@@ -126,6 +140,7 @@ internal sealed class MainForm : Form
             new ToolStripSeparator(),
             _exportAllMenuItem,
             autoBackupItem,
+            suppressWarningsItem,
             loadTpkItem,
             new ToolStripSeparator(),
             _closeTabMenuItem,
@@ -138,6 +153,7 @@ internal sealed class MainForm : Form
             ShortcutKeys = Keys.Control | Keys.Shift | Keys.Z
         };
         _cloneAssetMenuItem = new ToolStripMenuItem("&Clone Asset", null, (_, _) => CurrentWorkspace?.CloneSelectedAsset());
+        _exportJsonMenuItem = new ToolStripMenuItem("Export &JSON...", null, (_, _) => CurrentWorkspace?.ExportSelectedJson());
         _importJsonMenuItem = new ToolStripMenuItem("Import &JSON...", null, (_, _) => CurrentWorkspace?.ImportSelectedJson());
         _exportRawMenuItem = new ToolStripMenuItem("&Export Raw (.bin)...", null, (_, _) => CurrentWorkspace?.ExportSelectedRaw());
         _importRawMenuItem = new ToolStripMenuItem("&Import Raw (.bin)...", null, (_, _) => CurrentWorkspace?.ImportSelectedRaw());
@@ -147,6 +163,7 @@ internal sealed class MainForm : Form
             _revertAssetMenuItem,
             _cloneAssetMenuItem,
             new ToolStripSeparator(),
+            _exportJsonMenuItem,
             _importJsonMenuItem,
             _exportRawMenuItem,
             _importRawMenuItem,
@@ -171,12 +188,17 @@ internal sealed class MainForm : Form
 
         var openBtn = new ToolStripButton("Open", null, (_, _) => OpenFileDialogAndLoad());
         _saveToolButton = new ToolStripButton("Save", null, (_, _) => SaveCurrentDocument());
+        _revertAllToolButton = new ToolStripButton("Revert", null, (_, _) => RevertAllForCurrentTab())
+        {
+            ToolTipText = "Revert all unsaved changes back to the last saved state"
+        };
         _exportAllToolButton = new ToolStripButton("Export All", null, (_, _) => ExportAllMediaForCurrentTab());
 
         ts.Items.AddRange(new ToolStripItem[]
         {
             openBtn,
             _saveToolButton,
+            _revertAllToolButton,
             _exportAllToolButton
         });
 
@@ -465,6 +487,43 @@ internal sealed class MainForm : Form
             MessageBoxIcon.Information);
     }
 
+    private void SaveWithBackupPrompt(AssetSalad.Core.Models.OpenAssetsDocument doc, string? targetPath = null)
+    {
+        string destination = string.IsNullOrWhiteSpace(targetPath)
+            ? doc.FilePath
+            : Path.GetFullPath(targetPath);
+        string bakPath = destination + ".bak";
+
+        bool? createBackup = null;
+        if (!_suppressWarnings &&
+            _service.AutoBackupOnSave &&
+            File.Exists(destination) &&
+            !File.Exists(bakPath) &&
+            !_declinedBackups.Contains(destination))
+        {
+            var res = MessageBox.Show(
+                this,
+                $"No backup exists yet for '{Path.GetFileName(destination)}'.\n\n" +
+                $"Create a one-time backup (.bak) before saving?\n" +
+                $"(If Yes, it will be created once and never touched again.)",
+                "Create One-Time Backup?",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (res == DialogResult.Yes)
+            {
+                createBackup = true;
+            }
+            else
+            {
+                _declinedBackups.Add(destination);
+                createBackup = false;
+            }
+        }
+
+        _service.SaveDocument(doc, targetPath, createBackup);
+    }
+
     private void SaveCurrentDocument()
     {
         var ws = CurrentWorkspace;
@@ -472,7 +531,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            _service.SaveDocument(ws.Document);
+            SaveWithBackupPrompt(ws.Document);
             ws.RefreshWorkspaceAfterSaveOrReload();
             UpdateTabTitle(_documentsTabControl.SelectedTab!, ws);
             UpdateWindowState();
@@ -499,7 +558,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            _service.SaveDocument(ws.Document, sfd.FileName);
+            SaveWithBackupPrompt(ws.Document, sfd.FileName);
             ws.RefreshWorkspaceAfterSaveOrReload();
             UpdateTabTitle(_documentsTabControl.SelectedTab!, ws);
             UpdateWindowState();
@@ -527,7 +586,7 @@ internal sealed class MainForm : Form
                 if (res == DialogResult.Cancel) return false;
                 if (res == DialogResult.Yes)
                 {
-                    _service.SaveDocument(ws.Document);
+                    SaveWithBackupPrompt(ws.Document);
                 }
             }
             _service.CloseDocument(ws.Document);
@@ -564,12 +623,14 @@ internal sealed class MainForm : Form
         _saveToolButton.Enabled = hasCurrent && ws!.Document.IsDirty;
         _saveAsMenuItem.Enabled = hasCurrent;
         _revertAllMenuItem.Enabled = hasCurrent && ws!.Document.IsDirty;
+        _revertAllToolButton.Enabled = hasCurrent && ws!.Document.IsDirty;
         _exportAllMenuItem.Enabled = hasCurrent;
         _exportAllToolButton.Enabled = hasCurrent;
         _closeTabMenuItem.Enabled = hasCurrent;
 
         _revertAssetMenuItem.Enabled = hasAsset && (ws!.SelectedEntry!.IsModified || ws.SelectedEntry.IsRemoved);
         _cloneAssetMenuItem.Enabled = hasAsset && !ws!.SelectedEntry!.IsRemoved;
+        _exportJsonMenuItem.Enabled = hasAsset;
         _importJsonMenuItem.Enabled = hasAsset && !ws!.SelectedEntry!.IsRemoved;
         _exportRawMenuItem.Enabled = hasAsset;
         _importRawMenuItem.Enabled = hasAsset && !ws!.SelectedEntry!.IsRemoved;

@@ -952,9 +952,10 @@ public sealed class AssetsFileService : IDisposable
 
     public bool AutoBackupOnSave { get; set; } = true;
 
-    private void CreateBackupIfEnabled(string destination)
+    private void CreateBackupIfEnabled(string destination, bool? createBackupOverride = null)
     {
-        if (!AutoBackupOnSave || !File.Exists(destination))
+        bool shouldBackup = createBackupOverride ?? AutoBackupOnSave;
+        if (!shouldBackup || !File.Exists(destination))
             return;
 
         string bakPath = destination + ".bak";
@@ -962,11 +963,11 @@ public sealed class AssetsFileService : IDisposable
             File.Copy(destination, bakPath);
     }
 
-    public void SaveDocument(OpenAssetsDocument doc, string? targetPath = null)
+    public void SaveDocument(OpenAssetsDocument doc, string? targetPath = null, bool? createBackupOverride = null)
     {
         if (doc.ContainerKind == UnityContainerKind.Unity3dBundle && doc.BundleInstance != null)
         {
-            SaveBundleDocument(doc, targetPath);
+            SaveBundleDocument(doc, targetPath, createBackupOverride);
             return;
         }
 
@@ -974,7 +975,7 @@ public sealed class AssetsFileService : IDisposable
             ? doc.FilePath
             : Path.GetFullPath(targetPath);
 
-        CreateBackupIfEnabled(destination);
+        CreateBackupIfEnabled(destination, createBackupOverride);
         FlushPendingAudioReplacements(doc, Path.GetDirectoryName(destination) ?? string.Empty);
 
         string tempPath = destination + ".assetsalad.tmp";
@@ -1019,14 +1020,14 @@ public sealed class AssetsFileService : IDisposable
         }
     }
 
-    private void SaveBundleDocument(OpenAssetsDocument doc, string? targetPath)
+    private void SaveBundleDocument(OpenAssetsDocument doc, string? targetPath, bool? createBackupOverride = null)
     {
         var bunInst = doc.BundleInstance!;
         string destination = string.IsNullOrWhiteSpace(targetPath)
             ? doc.FilePath
             : Path.GetFullPath(targetPath);
 
-        CreateBackupIfEnabled(destination);
+        CreateBackupIfEnabled(destination, createBackupOverride);
         FlushPendingAudioReplacements(doc, Path.GetDirectoryName(destination) ?? string.Empty);
 
         byte[] newAssetsBytes;
