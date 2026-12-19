@@ -390,6 +390,8 @@ code {
 
 .review-card {
   margin: 0;
+  min-width: 0;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
@@ -401,10 +403,21 @@ code {
   gap: 0.9rem;
 }
 
+.review-card a {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
 .review-shot {
   display: block;
   width: 100%;
+  max-width: 100%;
   height: auto;
+  object-fit: contain;
   border-radius: 6px;
   border: 1px solid var(--border);
 }
