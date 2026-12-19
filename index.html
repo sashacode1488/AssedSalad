@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AssetSalad — Unity .assets &amp; .unity3d Viewer &amp; Editor</title>
   <link rel="icon" type="image/png" href="assets/AssetSalad.png" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -169,43 +169,51 @@
             </tr>
             <tr>
               <td><strong>In-Place Editing</strong></td>
-              <td>Yes</td>
-              <td>No (read-only)</td>
-              <td>Yes (dumps/plugins)</td>
-              <td>Yes (dumps/plugins)</td>
-              <td>No (export only)</td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Direct</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Read-only</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Dumps / plugins</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Dumps / plugins</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Export only</span></td>
             </tr>
             <tr>
               <td><strong>Direct AudioClip Replace (FSB5)</strong></td>
-              <td>Yes (WAV/MP3/OGG &rarr; FSB5)</td>
-              <td>No</td>
-              <td>No</td>
-              <td>Raw dump / manual</td>
-              <td>No</td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>WAV / MP3 / OGG</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Raw / manual</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
             </tr>
             <tr>
               <td><strong>Built-in Visual Previews</strong></td>
-              <td>3D, Sprite, Particle, Audio</td>
-              <td>Strongest all-around viewer</td>
-              <td>Minimal</td>
-              <td>Minimal (via plugins)</td>
-              <td>Basic (web UI)</td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>3D, Sprite, Particle, Audio</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>3D, Sprite, Audio</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Minimal</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Via plugins</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Basic (web UI)</span></td>
+            </tr>
+            <tr>
+              <td><strong>Batch Export All Assets</strong></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Early / improving</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Mature</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Manual</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Limited</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Full project</span></td>
             </tr>
             <tr>
               <td><strong>Full Unity Project Export</strong></td>
-              <td>No</td>
-              <td>Partial (assets only)</td>
-              <td>No</td>
-              <td>No</td>
-              <td>Yes (best-in-class)</td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-part"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>Assets only</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>Best-in-class</span></td>
             </tr>
             <tr>
               <td><strong>C# Script Decompilation</strong></td>
-              <td>No (schema only)</td>
-              <td>No</td>
-              <td>No</td>
-              <td>No</td>
-              <td>Yes (ILSpy / Cpp2IL)</td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>Schema only</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>No</span></td>
+              <td><span class="cmp cmp-yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>ILSpy / Cpp2IL</span></td>
             </tr>
             <tr>
               <td><strong>Maturity</strong></td>

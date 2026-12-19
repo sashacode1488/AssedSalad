@@ -609,6 +609,57 @@ code {
   white-space: nowrap;
 }
 
+.cmp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+.cmp svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cmp-yes {
+  color: var(--text);
+}
+
+.cmp-yes svg {
+  stroke: var(--accent);
+}
+
+.cmp-part {
+  color: var(--muted);
+}
+
+.cmp-part svg {
+  stroke: #d29922;
+}
+
+.cmp-no {
+  color: var(--muted);
+  opacity: 0.85;
+}
+
+.cmp-no svg {
+  stroke: #e5534b;
+}
+
+:root[data-theme="light"] .cmp-part svg {
+  stroke: #9a6700;
+}
+
+:root[data-theme="light"] .cmp-no svg {
+  stroke: #cf222e;
+}
+
 .compare-note {
   margin: 0.9rem 0 0;
   font-size: 0.92rem;
