@@ -604,6 +604,17 @@ code {
   border-bottom: 0;
 }
 
+.compare-table th:first-child,
+.compare-table td:first-child {
+  white-space: nowrap;
+}
+
+.compare-note {
+  margin: 0.9rem 0 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
 .code-box {
   display: flex;
   align-items: center;

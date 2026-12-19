@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AssetSalad — Unity .assets &amp; .unity3d Viewer &amp; Editor</title>
   <link rel="icon" type="image/png" href="assets/AssetSalad.png" />
-  <link rel="stylesheet" href="styles.css?v=2" />
+  <link rel="stylesheet" href="styles.css?v=3" />
 </head>
 <body>
   <header class="topbar">
@@ -139,6 +139,106 @@
           </p>
         </article>
       </div>
+    </section>
+
+    <section class="section section-compare">
+      <div class="section-head">
+        <h2>Honest Tool Comparison</h2>
+        <p>Every Unity tool has a different job. Pick the one that actually fits what you are doing.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="formats-table compare-table">
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th>AssetSalad</th>
+              <th>AssetStudio</th>
+              <th>UABE</th>
+              <th>UABEA</th>
+              <th>AssetRipper</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Primary Use</strong></td>
+              <td>Preview + in-place edit</td>
+              <td>Browse &amp; batch export</td>
+              <td>Legacy editing</td>
+              <td>Modern low-level edit</td>
+              <td>Full Unity project export</td>
+            </tr>
+            <tr>
+              <td><strong>In-Place Editing</strong></td>
+              <td>Yes</td>
+              <td>No (read-only)</td>
+              <td>Yes (dumps/plugins)</td>
+              <td>Yes (dumps/plugins)</td>
+              <td>No (export only)</td>
+            </tr>
+            <tr>
+              <td><strong>Direct AudioClip Replace (FSB5)</strong></td>
+              <td>Yes (WAV/MP3/OGG &rarr; FSB5)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>Raw dump / manual</td>
+              <td>No</td>
+            </tr>
+            <tr>
+              <td><strong>Built-in Visual Previews</strong></td>
+              <td>3D, Sprite, Particle, Audio</td>
+              <td>Strongest all-around viewer</td>
+              <td>Minimal</td>
+              <td>Minimal (via plugins)</td>
+              <td>Basic (web UI)</td>
+            </tr>
+            <tr>
+              <td><strong>Full Unity Project Export</strong></td>
+              <td>No</td>
+              <td>Partial (assets only)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>Yes (best-in-class)</td>
+            </tr>
+            <tr>
+              <td><strong>C# Script Decompilation</strong></td>
+              <td>No (schema only)</td>
+              <td>No</td>
+              <td>No</td>
+              <td>No</td>
+              <td>Yes (ILSpy / Cpp2IL)</td>
+            </tr>
+            <tr>
+              <td><strong>Maturity</strong></td>
+              <td>Young / early</td>
+              <td>Mature (community forks)</td>
+              <td>Legacy / discontinued</td>
+              <td>Mature</td>
+              <td>Mature &amp; active</td>
+            </tr>
+            <tr>
+              <td><strong>Platforms</strong></td>
+              <td>Windows (.NET 10)</td>
+              <td>Windows</td>
+              <td>Windows</td>
+              <td>Win / Linux / macOS</td>
+              <td>Win / Linux / macOS</td>
+            </tr>
+            <tr>
+              <td><strong>License</strong></td>
+              <td>GPLv3</td>
+              <td>MIT</td>
+              <td>EPL-2.0 / proprietary</td>
+              <td>MIT</td>
+              <td>GPLv3 / Paid Premium</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="compare-note">
+        Decompiling a whole game into a Unity project? Use <strong>AssetRipper</strong>.
+        Need mature cross-platform patching? Use <strong>UABEA</strong>.
+        Want fast Windows previews and direct in-place editing (especially AudioClips)? That&rsquo;s what <strong>AssetSalad</strong> is for.
+      </p>
     </section>
 
     <section class="section section-alt section-reviews">
