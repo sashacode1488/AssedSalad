@@ -926,6 +926,95 @@ public sealed class AssetsFileServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public void TryResolveExternalDocument_WhenTargetAlreadyOpen_DoesNotDisposeOpenDocument()
+    {
+        string targetPath = Path.Combine(_tempDir, "sharedassets0.assets");
+        string referrerPath = Path.Combine(_tempDir, "level0.assets");
+        File.Copy(SyntheticAssetsBuilder.CreateSampleAssetsFile(_tempDir), targetPath);
+        File.Copy(targetPath, referrerPath);
+
+        using var service = new AssetsFileService();
+        var openTarget = service.OpenAssetsFile(targetPath);
+        var openReferrer = service.OpenAssetsFile(referrerPath);
+
+        openReferrer.Instance.file.Metadata.Externals.Add(new AssetsFileExternal
+        {
+            VirtualAssetPathName = string.Empty,
+            Guid = new GUID128(),
+            Type = AssetsFileExternalType.Normal,
+            PathName = Path.GetFileName(targetPath)
+        });
+
+        Assert.True(service.TryResolveExternalDocument(openReferrer, 1, out var resolved));
+        Assert.Same(openTarget, resolved);
+        Assert.True(openTarget.Instance.file.Reader.BaseStream.CanRead);
+
+        var field = service.GetAssetBaseField(openTarget, 2);
+        Assert.NotNull(field);
+        Assert.Equal("SaladConfig", field!["m_Name"].AsString);
+    }
+
+    [Fact]
+    public void BuiltInApkAlignAndSignV2_ProducesValidReadableV2SignedApk()
+    {
+        string rawApk = Path.Combine(_tempDir, "raw.apk");
+        string alignedApk = Path.Combine(_tempDir, "aligned.apk");
+        string signedApk = Path.Combine(_tempDir, "signed.apk");
+
+        using (var zip = System.IO.Compression.ZipFile.Open(rawApk, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var e1 = zip.CreateEntry("a.txt", System.IO.Compression.CompressionLevel.NoCompression);
+            using (var s = e1.Open()) s.Write("hi"u8);
+
+            var e2 = zip.CreateEntry("resources.arsc", System.IO.Compression.CompressionLevel.NoCompression);
+            using (var s = e2.Open()) s.Write(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+
+            var e3 = zip.CreateEntry("lib/arm64-v8a/libtest.so", System.IO.Compression.CompressionLevel.NoCompression);
+            using (var s = e3.Open()) s.Write(new byte[128]);
+        }
+
+        ApkSignerService.AlignApk(rawApk, alignedApk);
+        ApkSignerService.SignApkV2(alignedApk, signedApk);
+
+        Assert.True(ApkSignerService.HasV2Signature(signedApk));
+
+        // Verify the resulting APK is still a completely valid ZIP with all entries intact
+        using (var checkZip = System.IO.Compression.ZipFile.OpenRead(signedApk))
+        {
+            Assert.Equal(3, checkZip.Entries.Count);
+            Assert.NotNull(checkZip.GetEntry("resources.arsc"));
+            Assert.NotNull(checkZip.GetEntry("lib/arm64-v8a/libtest.so"));
+        }
+
+        // Verify 4-byte alignment on resources.arsc and 4096-byte alignment on *.so
+        using var fs = File.OpenRead(signedApk);
+        var buf = new byte[fs.Length];
+        fs.ReadExactly(buf);
+        AssertEntryDataAligned(buf, "resources.arsc", 4);
+        AssertEntryDataAligned(buf, "lib/arm64-v8a/libtest.so", 4096);
+    }
+
+    private static void AssertEntryDataAligned(byte[] zipBytes, string entryName, int alignment)
+    {
+        byte[] nameBytes = Encoding.UTF8.GetBytes(entryName);
+        for (int i = 0; i + 30 + nameBytes.Length <= zipBytes.Length; i++)
+        {
+            if (zipBytes[i] == 0x50 && zipBytes[i + 1] == 0x4B && zipBytes[i + 2] == 0x03 && zipBytes[i + 3] == 0x04)
+            {
+                int nameLen = BitConverter.ToUInt16(zipBytes, i + 26);
+                int extraLen = BitConverter.ToUInt16(zipBytes, i + 28);
+                if (nameLen == nameBytes.Length && zipBytes.AsSpan(i + 30, nameLen).SequenceEqual(nameBytes))
+                {
+                    int dataOffset = i + 30 + nameLen + extraLen;
+                    Assert.Equal(0, dataOffset % alignment);
+                    return;
+                }
+            }
+        }
+        Assert.Fail($"Entry '{entryName}' not found in ZIP.");
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

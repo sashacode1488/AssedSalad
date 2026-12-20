@@ -1,4 +1,5 @@
 using AssetSalad.App.Controls;
+using AssetSalad.App.Services;
 
 namespace AssetSalad.App;
 
@@ -33,11 +34,12 @@ internal sealed class AboutDialog : Form
         var subtitleLabel = new Label
         {
             Text = "Unity .assets & .unity3d Viewer & Editor\n" +
-                   "Version 1.0  •  GNU GPLv3\n\n" +
+                   $"{UpdateCheckService.CurrentVersionDisplay}  •  GNU GPLv3\n\n" +
                    "Supports .assets, .unity3d bundles, level* scenes, and globalgamemanagers: Textures, Sprites, Audio (FSB5), 3D Meshes, Particles, Video, Fonts, Materials, Animations, and MonoBehaviours.",
             Font = new Font("Segoe UI", 9.5F),
             Location = new Point(134, 62),
-            Size = new Size(265, 120)
+            Size = new Size(265, 120),
+            Tag = "MutedLabel"
         };
 
         var okButton = new Button
@@ -45,10 +47,13 @@ internal sealed class AboutDialog : Form
             Text = "OK",
             DialogResult = DialogResult.OK,
             Location = new Point(315, 204),
-            Size = new Size(85, 28)
+            Size = new Size(85, 28),
+            Tag = "PrimaryAccent"
         };
 
         Controls.AddRange(new Control[] { picture, titleLabel, subtitleLabel, okButton });
         AcceptButton = okButton;
+        CancelButton = okButton;
+        ThemeManager.ApplyTheme(this);
     }
 }

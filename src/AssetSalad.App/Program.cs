@@ -1,3 +1,4 @@
+using AssetSalad.App.Services;
 using AssetSalad.Core.Services;
 
 namespace AssetSalad.App;
@@ -31,6 +32,7 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        ThemeManager.InitializeStartupColorMode();
         Application.Run(new MainForm(args));
         return 0;
     }

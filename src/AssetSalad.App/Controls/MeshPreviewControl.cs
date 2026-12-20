@@ -3,6 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using AssetSalad.App.Services;
 using AssetSalad.Core.Services;
 
 namespace AssetSalad.App.Controls;
@@ -56,7 +57,7 @@ internal sealed class MeshPreviewControl : Control
     public MeshPreviewControl()
     {
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(32, 36, 44);
+        BackColor = ThemeManager.Palette.ViewportBack;
         ForeColor = Color.FromArgb(200, 220, 200);
     }
 
@@ -264,7 +265,7 @@ internal sealed class MeshPreviewControl : Control
         if (_mesh == null || _normalizedVerts.Length == 0 || _mesh.TriangleIndices.Length < 3)
         {
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            using var brush = new SolidBrush(Color.FromArgb(160, 175, 165));
+            using var brush = new SolidBrush(Color.FromArgb(159, 176, 192));
             g.DrawString("Select a Mesh to preview in 3D", Font, brush, ClientRectangle, sf);
             return;
         }
@@ -355,7 +356,7 @@ internal sealed class MeshPreviewControl : Control
             }
         }
 
-        using var hudBrush = new SolidBrush(Color.FromArgb(180, 210, 230, 210));
+        using var hudBrush = new SolidBrush(Color.FromArgb(200, 220, 210));
         g.DrawString("LMB: Rotate   •   RMB: Pan   •   Wheel: Zoom   •   DblClick: Reset", Font, hudBrush, 10, h - 22);
     }
 

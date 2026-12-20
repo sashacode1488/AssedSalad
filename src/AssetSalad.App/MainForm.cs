@@ -8,7 +8,8 @@ internal sealed class MainForm : Form
 {
     private readonly AssetsFileService _service = new();
     private readonly HashSet<string> _declinedBackups = new(StringComparer.OrdinalIgnoreCase);
-    private readonly TabControl _documentsTabControl;
+    private readonly Dictionary<string, string> _extractDirToSourceApk = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ThemedTabControl _documentsTabControl;
     private readonly StatusStrip _statusStrip;
     private readonly ToolStripStatusLabel _statusMainLabel;
     private readonly ToolStripStatusLabel _statusCountsLabel;
@@ -16,10 +17,12 @@ internal sealed class MainForm : Form
 
     private ToolStripMenuItem _fileMenu = null!;
     private ToolStripMenuItem _openMenuItem = null!;
+    private ToolStripMenuItem _openFolderMenuItem = null!;
     private ToolStripMenuItem _saveMenuItem = null!;
     private ToolStripMenuItem _saveAsMenuItem = null!;
     private ToolStripMenuItem _revertAllMenuItem = null!;
     private ToolStripMenuItem _exportAllMenuItem = null!;
+    private ToolStripMenuItem _repackApkMenuItem = null!;
     private ToolStripMenuItem _autoBackupMenuItem = null!;
     private ToolStripMenuItem _suppressWarningsMenuItem = null!;
     private ToolStripMenuItem _loadTpkMenuItem = null!;
@@ -33,10 +36,10 @@ internal sealed class MainForm : Form
     private ToolStripMenuItem _exportRawMenuItem = null!;
     private ToolStripMenuItem _importRawMenuItem = null!;
     private ToolStripMenuItem _removeAssetMenuItem = null!;
-    private ToolStripMenuItem _langMenu = null!;
-    private ToolStripMenuItem _langEnItem = null!;
-    private ToolStripMenuItem _langRuItem = null!;
-    private ToolStripMenuItem _langEsItem = null!;
+    private ToolStripMenuItem _settingsMenu = null!;
+    private ToolStripMenuItem _themeMenu = null!;
+    private ToolStripMenuItem _themeDarkItem = null!;
+    private ToolStripMenuItem _themeLightItem = null!;
     private ToolStripMenuItem _helpMenu = null!;
     private ToolStripMenuItem _aboutMenuItem = null!;
 
@@ -44,13 +47,14 @@ internal sealed class MainForm : Form
     private ToolStripButton _saveToolButton = null!;
     private ToolStripButton _revertAllToolButton = null!;
     private ToolStripButton _exportAllToolButton = null!;
+    private ToolStripButton _themeToggleButton = null!;
     private Label _emptyHintLabel = null!;
     private Button _emptyOpenButton = null!;
     private bool _suppressWarnings;
 
     public MainForm(string[]? initialFiles = null)
     {
-        Text = "AssetSalad — Unity .assets Viewer & Editor";
+        Text = "AssetSalad - Unity .assets Viewer & Editor";
         Width = 1200;
         Height = 760;
         MinimumSize = new Size(860, 540);
@@ -61,7 +65,7 @@ internal sealed class MainForm : Form
         var menuStrip = BuildMenuStrip();
         var toolStrip = BuildToolStrip();
 
-        _documentsTabControl = new TabControl
+        _documentsTabControl = new ThemedTabControl
         {
             Dock = DockStyle.Fill,
             Visible = false
@@ -71,7 +75,7 @@ internal sealed class MainForm : Form
         _emptyStatePanel = BuildEmptyStatePanel();
 
         _statusStrip = new StatusStrip { ShowItemToolTips = true };
-        _statusMainLabel = new ToolStripStatusLabel("Ready — Open or drop a Unity .assets file to start")
+        _statusMainLabel = new ToolStripStatusLabel("Ready - Open or drop a Unity .assets file to start")
         {
             Spring = true,
             TextAlign = ContentAlignment.MiddleLeft
@@ -92,11 +96,12 @@ internal sealed class MainForm : Form
         DragEnter += OnFormDragEnter;
         DragDrop += OnFormDragDrop;
         FormClosing += OnFormClosing;
+        Shown += (_, _) => _ = CheckForUpdatesAsync(silent: true);
 
         TryAutoLoadClassPackage();
-        ApplyLanguage();
+        ApplyCurrentTheme();
         UpdateWindowState();
-        Localization.LanguageChanged += (_, _) => ApplyLanguage();
+        ThemeManager.ThemeChanged += OnThemeChanged;
 
         if (initialFiles != null)
         {
@@ -117,6 +122,10 @@ internal sealed class MainForm : Form
         {
             ShortcutKeys = Keys.Control | Keys.O
         };
+        _openFolderMenuItem = new ToolStripMenuItem("Open &Folder...", null, (_, _) => OpenFolderDialogAndLoad())
+        {
+            ShortcutKeys = Keys.Control | Keys.Shift | Keys.O
+        };
         _saveMenuItem = new ToolStripMenuItem("&Save", null, (_, _) => SaveCurrentDocument())
         {
             ShortcutKeys = Keys.Control | Keys.S
@@ -127,6 +136,7 @@ internal sealed class MainForm : Form
         };
         _revertAllMenuItem = new ToolStripMenuItem("&Revert All Changes", null, (_, _) => RevertAllForCurrentTab());
         _exportAllMenuItem = new ToolStripMenuItem("&Export All Assets...", null, (_, _) => ExportAllMediaForCurrentTab());
+        _repackApkMenuItem = new ToolStripMenuItem("Repack to &APK...", null, (_, _) => OpenRepackApkDialog());
         _autoBackupMenuItem = new ToolStripMenuItem("Auto-&Backup (.bak) on Save")
         {
             Checked = _service.AutoBackupOnSave,
@@ -153,14 +163,13 @@ internal sealed class MainForm : Form
         _fileMenu.DropDownItems.AddRange(new ToolStripItem[]
         {
             _openMenuItem,
+            _openFolderMenuItem,
             _saveMenuItem,
             _saveAsMenuItem,
             _revertAllMenuItem,
             new ToolStripSeparator(),
             _exportAllMenuItem,
-            _autoBackupMenuItem,
-            _suppressWarningsMenuItem,
-            _loadTpkMenuItem,
+            _repackApkMenuItem,
             new ToolStripSeparator(),
             _closeTabMenuItem,
             _exitMenuItem
@@ -190,70 +199,49 @@ internal sealed class MainForm : Form
             _removeAssetMenuItem
         });
 
-        _langMenu = new ToolStripMenuItem("&Language");
-        _langEnItem = new ToolStripMenuItem("English", null, (_, _) => Localization.SetLanguage(AppLanguage.English));
-        _langRuItem = new ToolStripMenuItem("Русский", null, (_, _) => Localization.SetLanguage(AppLanguage.Russian));
-        _langEsItem = new ToolStripMenuItem("Español", null, (_, _) => Localization.SetLanguage(AppLanguage.Spanish));
-        _langMenu.DropDownItems.AddRange(new ToolStripItem[] { _langEnItem, _langRuItem, _langEsItem });
+        _themeMenu = new ToolStripMenuItem("&Theme");
+        _themeDarkItem = new ToolStripMenuItem("&Dark", null, (_, _) => ThemeManager.SetTheme(AppThemeMode.Dark));
+        _themeLightItem = new ToolStripMenuItem("&Light", null, (_, _) => ThemeManager.SetTheme(AppThemeMode.Light));
+        _themeMenu.DropDownItems.AddRange(new ToolStripItem[] { _themeDarkItem, _themeLightItem });
+
+        _settingsMenu = new ToolStripMenuItem("&Settings");
+        _settingsMenu.DropDownItems.AddRange(new ToolStripItem[]
+        {
+            _autoBackupMenuItem,
+            _suppressWarningsMenuItem,
+            new ToolStripSeparator(),
+            _loadTpkMenuItem,
+            new ToolStripSeparator(),
+            _themeMenu
+        });
 
         _helpMenu = new ToolStripMenuItem("&Help");
+        var checkUpdatesMenuItem = new ToolStripMenuItem("Check for &Updates...", null, (_, _) => _ = CheckForUpdatesAsync(silent: false));
         _aboutMenuItem = new ToolStripMenuItem("&About AssetSalad", null, (_, _) =>
         {
             using var dlg = new AboutDialog();
             dlg.ShowDialog(this);
         });
-        _helpMenu.DropDownItems.Add(_aboutMenuItem);
+        _helpMenu.DropDownItems.AddRange(new ToolStripItem[] { checkUpdatesMenuItem, new ToolStripSeparator(), _aboutMenuItem });
 
-        menu.Items.AddRange(new ToolStripItem[] { _fileMenu, _assetMenu, _langMenu, _helpMenu });
+        menu.Items.AddRange(new ToolStripItem[] { _fileMenu, _assetMenu, _settingsMenu, _helpMenu });
         return menu;
     }
 
-    private void ApplyLanguage()
+    private void OnThemeChanged(object? sender, EventArgs e)
     {
-        _fileMenu.Text = Localization.T("menu_file");
-        _openMenuItem.Text = Localization.T("menu_open");
-        _saveMenuItem.Text = Localization.T("menu_save");
-        _saveAsMenuItem.Text = Localization.T("menu_save_as");
-        _revertAllMenuItem.Text = Localization.T("menu_revert_all");
-        _exportAllMenuItem.Text = Localization.T("menu_export_all");
-        _autoBackupMenuItem.Text = Localization.T("menu_auto_backup");
-        _suppressWarningsMenuItem.Text = Localization.T("menu_disable_warnings");
-        _loadTpkMenuItem.Text = Localization.T("menu_load_tpk");
-        _closeTabMenuItem.Text = Localization.T("menu_close_tab");
-        _exitMenuItem.Text = Localization.T("menu_exit");
+        if (!IsDisposed)
+            ApplyCurrentTheme();
+    }
 
-        _assetMenu.Text = Localization.T("menu_asset");
-        _revertAssetMenuItem.Text = Localization.T("menu_revert_asset");
-        _cloneAssetMenuItem.Text = Localization.T("menu_clone_asset");
-        _exportJsonMenuItem.Text = Localization.T("menu_export_json");
-        _importJsonMenuItem.Text = Localization.T("menu_import_json");
-        _exportRawMenuItem.Text = Localization.T("menu_export_raw");
-        _importRawMenuItem.Text = Localization.T("menu_import_raw");
-        _removeAssetMenuItem.Text = Localization.T("menu_mark_removed");
+    private void ApplyCurrentTheme()
+    {
+        _themeDarkItem.Checked = ThemeManager.IsDark;
+        _themeLightItem.Checked = !ThemeManager.IsDark;
+        _themeToggleButton.Text = ThemeManager.IsDark ? "Light Theme" : "Dark Theme";
+        _themeToggleButton.ToolTipText = ThemeManager.IsDark ? "Switch to Light Theme" : "Switch to Dark Theme";
 
-        _langMenu.Text = Localization.T("menu_language");
-        _langEnItem.Checked = Localization.Current == AppLanguage.English;
-        _langRuItem.Checked = Localization.Current == AppLanguage.Russian;
-        _langEsItem.Checked = Localization.Current == AppLanguage.Spanish;
-
-        _helpMenu.Text = Localization.T("menu_help");
-        _aboutMenuItem.Text = Localization.T("menu_about");
-
-        _openToolButton.Text = Localization.T("tb_open");
-        _saveToolButton.Text = Localization.T("tb_save");
-        _revertAllToolButton.Text = Localization.T("tb_revert");
-        _revertAllToolButton.ToolTipText = Localization.T("tb_revert_tip");
-        _exportAllToolButton.Text = Localization.T("tb_export_all");
-
-        _emptyHintLabel.Text = $"AssetSalad\n{Localization.T("empty_hint")}";
-        _emptyOpenButton.Text = Localization.T("empty_open_btn");
-
-        foreach (TabPage tab in _documentsTabControl.TabPages)
-        {
-            if (tab.Tag is DocumentWorkspaceControl ws)
-                ws.ApplyLanguage();
-        }
-        UpdateWindowState();
+        ThemeManager.ApplyTheme(this);
     }
 
     private ToolStrip BuildToolStrip()
@@ -267,13 +255,20 @@ internal sealed class MainForm : Form
             ToolTipText = "Revert all unsaved changes back to the last saved state"
         };
         _exportAllToolButton = new ToolStripButton("Export All", null, (_, _) => ExportAllMediaForCurrentTab());
+        _themeToggleButton = new ToolStripButton("Light Theme", null, (_, _) => ThemeManager.ToggleTheme())
+        {
+            Alignment = ToolStripItemAlignment.Right
+        };
 
         ts.Items.AddRange(new ToolStripItem[]
         {
             _openToolButton,
+            new ToolStripSeparator(),
             _saveToolButton,
             _revertAllToolButton,
-            _exportAllToolButton
+            new ToolStripSeparator(),
+            _exportAllToolButton,
+            _themeToggleButton
         });
 
         return ts;
@@ -281,7 +276,7 @@ internal sealed class MainForm : Form
 
     private Panel BuildEmptyStatePanel()
     {
-        var panel = new Panel { Dock = DockStyle.Fill, BackColor = SystemColors.Window };
+        var panel = new Panel { Dock = DockStyle.Fill };
 
         var centerBox = new TableLayoutPanel
         {
@@ -314,7 +309,8 @@ internal sealed class MainForm : Form
             Text = "Open .assets...",
             AutoSize = true,
             Padding = new Padding(14, 6, 14, 6),
-            Anchor = AnchorStyles.None
+            Anchor = AnchorStyles.None,
+            Tag = "PrimaryAccent"
         };
         _emptyOpenButton.Click += (_, _) => OpenFileDialogAndLoad();
 
@@ -371,16 +367,263 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Failed to load .tpk:\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Failed to load .tpk:\n{ex.Message}", "Open Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private void OpenApkFile(string apkPath)
+    {
+        Cursor? oldCursor = Cursor;
+        Cursor = Cursors.WaitCursor;
+        _statusMainLabel.Text = $"Extracting APK '{Path.GetFileName(apkPath)}'...";
+        Application.DoEvents();
+
+        bool ok;
+        string? extractDir;
+        string[] primaryFiles;
+        string? error;
+        try
+        {
+            ok = ApkExtractService.TryExtractUnityApk(apkPath, out extractDir, out primaryFiles, out error);
+        }
+        finally
+        {
+            Cursor = oldCursor;
+        }
+
+        if (!ok || primaryFiles.Length == 0)
+        {
+            UpdateWindowState();
+            string errMsg = string.IsNullOrWhiteSpace(error)
+                ? "This APK is not a Unity game (no 'assets/bin/Data/' Unity asset files found)."
+                : error;
+            MessageBox.Show(
+                this,
+                errMsg,
+                "Not a Unity APK",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(extractDir))
+            _extractDirToSourceApk[Path.GetFullPath(extractDir)] = Path.GetFullPath(apkPath);
+
+        if (primaryFiles.Length == 1 ||
+            string.Equals(Path.GetFileName(primaryFiles[0]), "data.unity3d", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenFile(primaryFiles[0]);
+            return;
+        }
+
+        using var picker = new Form
+        {
+            Text = "Select Unity File from APK",
+            Width = 420,
+            Height = 380,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            Font = new Font("Segoe UI", 9F)
+        };
+        var hint = new Label
+        {
+            Text = $"Extracted '{Path.GetFileName(apkPath)}'. Choose a container to open:",
+            Dock = DockStyle.Top,
+            Height = 34,
+            Padding = new Padding(10, 8, 10, 4)
+        };
+        var list = new ListBox
+        {
+            Dock = DockStyle.Fill,
+            IntegralHeight = false
+        };
+        foreach (string f in primaryFiles)
+            list.Items.Add(Path.GetFileName(f));
+        list.SelectedIndex = 0;
+
+        var openBtn = new Button
+        {
+            Text = "Open",
+            DialogResult = DialogResult.OK,
+            Width = 90,
+            Height = 28,
+            Dock = DockStyle.Right,
+            Tag = "PrimaryAccent"
+        };
+        var cancelBtn = new Button
+        {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            Width = 90,
+            Height = 28,
+            Dock = DockStyle.Right
+        };
+        var btnBar = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(8, 6, 8, 6) };
+        btnBar.Controls.Add(openBtn);
+        btnBar.Controls.Add(cancelBtn);
+        list.DoubleClick += (_, _) => { if (list.SelectedIndex >= 0) { picker.DialogResult = DialogResult.OK; picker.Close(); } };
+
+        picker.Controls.Add(list);
+        picker.Controls.Add(hint);
+        picker.Controls.Add(btnBar);
+        picker.AcceptButton = openBtn;
+        picker.CancelButton = cancelBtn;
+        ThemeManager.ApplyTheme(picker);
+
+        if (picker.ShowDialog(this) == DialogResult.OK && list.SelectedIndex >= 0)
+        {
+            OpenFile(primaryFiles[list.SelectedIndex]);
+        }
+        else
+        {
+            UpdateWindowState();
+        }
+    }
+
+    private void OpenRepackApkDialog()
+    {
+        string? defaultSrcApk = null;
+        string? defaultDataDir = null;
+
+        var ws = CurrentWorkspace;
+        if (ws != null)
+        {
+            string? docDir = Path.GetDirectoryName(Path.GetFullPath(ws.Document.FilePath));
+            if (!string.IsNullOrEmpty(docDir) && _extractDirToSourceApk.TryGetValue(docDir, out string? mappedApk))
+            {
+                defaultSrcApk = mappedApk;
+                defaultDataDir = docDir;
+            }
+        }
+
+        if (defaultSrcApk == null && _extractDirToSourceApk.Count > 0)
+        {
+            var last = _extractDirToSourceApk.Last();
+            defaultDataDir = last.Key;
+            defaultSrcApk = last.Value;
+        }
+
+        using var dlg = new ApkRepackDialog(defaultSrcApk, defaultDataDir);
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenFolderDialogAndLoad()
+    {
+        using var fbd = new FolderBrowserDialog
+        {
+            Description = "Open Unity Folder (e.g. <Game>_Data)",
+            UseDescriptionForTitle = true
+        };
+        if (fbd.ShowDialog(this) != DialogResult.OK) return;
+
+        OpenFolder(fbd.SelectedPath);
+    }
+
+    public void OpenFolder(string folderPath)
+    {
+        string dir = Path.GetFullPath(folderPath);
+        if (!Directory.Exists(dir)) return;
+
+        var files = FindUnityContainersInFolder(dir);
+        if (files.Count == 0)
+        {
+            // Also check immediate *_Data subfolders if the user picked a game root folder.
+            foreach (string sub in Directory.GetDirectories(dir))
+            {
+                if (Path.GetFileName(sub).EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+                    files.AddRange(FindUnityContainersInFolder(sub));
+            }
+        }
+
+        if (files.Count == 0)
+        {
+            MessageBox.Show(
+                this,
+                $"No Unity .assets / bundle files were found in '{Path.GetFileName(dir)}'.",
+                "Open Folder...",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            return;
+        }
+
+        if (files.Count > 15)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"Found {files.Count} Unity files in '{Path.GetFileName(dir)}'.\n\nOpen all of them as tabs?",
+                "Open Many Files?",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+        }
+
+        Cursor? oldCursor = Cursor;
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            foreach (string file in files)
+            {
+                // Skip if this exact file is already open in a tab.
+                bool alreadyOpen = false;
+                foreach (TabPage tab in _documentsTabControl.TabPages)
+                {
+                    if (tab.Tag is DocumentWorkspaceControl ws &&
+                        string.Equals(ws.Document.FilePath, Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
+                    {
+                        alreadyOpen = true;
+                        break;
+                    }
+                }
+                if (!alreadyOpen)
+                    OpenFile(file);
+            }
+        }
+        finally
+        {
+            Cursor = oldCursor;
+        }
+    }
+
+    private static List<string> FindUnityContainersInFolder(string dir)
+    {
+        var result = new List<string>();
+        foreach (string file in Directory.GetFiles(dir, "*", SearchOption.TopDirectoryOnly))
+        {
+            string name = Path.GetFileName(file);
+            if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".resS", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".resource", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains(".split", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool isContainer =
+                name.EndsWith(".assets", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".unity3d", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".assetbundle", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "globalgamemanagers", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "mainData", StringComparison.OrdinalIgnoreCase) ||
+                (name.StartsWith("level", StringComparison.OrdinalIgnoreCase) &&
+                 name.Length > 5 &&
+                 name[5..].All(char.IsDigit));
+
+            if (isContainer)
+                result.Add(file);
+        }
+
+        result.Sort(static (a, b) => string.Compare(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase));
+        return result;
     }
 
     private void OpenFileDialogAndLoad()
     {
         using var ofd = new OpenFileDialog
         {
-            Title = "Open Unity .assets or Bundle File",
-            Filter = "Unity Files (*.assets;*.unity3d;*.bundle;*.assetbundle;globalgamemanagers;mainData;level*)|*.assets;*.unity3d;*.bundle;*.assetbundle;globalgamemanagers;mainData;level*|All Files (*.*)|*.*",
+            Title = "Open Unity .assets, Bundle, or APK File",
+            Filter = "Unity Files (*.assets;*.unity3d;*.bundle;*.assetbundle;*.apk;globalgamemanagers;mainData;level*)|*.assets;*.unity3d;*.bundle;*.assetbundle;*.apk;globalgamemanagers;mainData;level*|Android APK (*.apk)|*.apk|All Files (*.*)|*.*",
             AddExtension = false,
             Multiselect = true
         };
@@ -394,6 +637,11 @@ internal sealed class MainForm : Form
     {
         string fullPath = Path.GetFullPath(path);
         string ext = Path.GetExtension(fullPath);
+        if (string.Equals(ext, ".apk", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenApkFile(fullPath);
+            return;
+        }
         if (string.Equals(ext, ".resource", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(ext, ".resS", StringComparison.OrdinalIgnoreCase))
         {
@@ -413,7 +661,7 @@ internal sealed class MainForm : Form
             {
                 MessageBox.Show(
                     this,
-                    $"'{Path.GetFileName(fullPath)}' is a raw streaming data file (.resource / .resS), not a standalone .assets container.\n\nOpen the corresponding .assets file instead — AssetSalad loads .resource / .resS streams automatically.",
+                    $"'{Path.GetFileName(fullPath)}' is a raw streaming data file (.resource / .resS), not a standalone .assets container.\n\nOpen the corresponding .assets file instead: AssetSalad loads .resource / .resS streams automatically.",
                     "Streaming Resource File",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -452,11 +700,13 @@ internal sealed class MainForm : Form
                     UpdateTabTitle(tab, ws);
                     UpdateWindowState();
                 };
+                ws.FilterChanged += (_, _) => UpdateWindowState();
                 ws.NavigateToAssetRequested += (_, target) => NavigateToDocumentAndAsset(target.Doc, target.PathId);
 
                 _documentsTabControl.TabPages.Add(tab);
                 _documentsTabControl.SelectedTab = tab;
                 UpdateTabTitle(tab, ws);
+                ThemeManager.ApplyTheme(tab);
             }
             UpdateWindowState();
         }
@@ -488,11 +738,13 @@ internal sealed class MainForm : Form
             UpdateTabTitle(tab, ws);
             UpdateWindowState();
         };
+        ws.FilterChanged += (_, _) => UpdateWindowState();
         ws.NavigateToAssetRequested += (_, target) => NavigateToDocumentAndAsset(target.Doc, target.PathId);
 
         _documentsTabControl.TabPages.Add(tab);
         _documentsTabControl.SelectedTab = tab;
         UpdateTabTitle(tab, ws);
+        ThemeManager.ApplyTheme(tab);
         UpdateWindowState();
         ws.SelectAssetByPathId(pathId);
     }
@@ -537,19 +789,28 @@ internal sealed class MainForm : Form
         var ws = CurrentWorkspace;
         if (ws == null) return;
 
+        var doc = ws.Document;
+        bool exportFiltered = ws.IsFiltered;
+        IReadOnlyList<AssetSalad.Core.Models.AssetEntry>? entriesToExport = exportFiltered ? ws.FilteredEntries.ToList() : null;
+        int expectedCount = entriesToExport?.Count ?? doc.Entries.Count;
+        string filterLabel = ws.ActiveFilterLabel;
+
         using var fbd = new FolderBrowserDialog
         {
-            Description = $"Choose output folder to export ALL assets from {ws.Document.FileName}"
+            Description = exportFiltered
+                ? $"Choose output folder to export {expectedCount} filtered '{filterLabel}' asset(s) from {doc.FileName}"
+                : $"Choose output folder to export ALL assets from {doc.FileName}"
         };
         if (fbd.ShowDialog(this) != DialogResult.OK) return;
 
-        var doc = ws.Document;
         string outputDir = fbd.SelectedPath;
         using var cts = new CancellationTokenSource();
 
         using var progressForm = new Form
         {
-            Text = string.Format(Localization.T("dlg_export_title"), doc.FileName),
+            Text = exportFiltered
+                ? $"Exporting {filterLabel} ({expectedCount:N0})..."
+                : $"Exporting {doc.FileName}...",
             Width = 460,
             Height = 155,
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -562,7 +823,7 @@ internal sealed class MainForm : Form
 
         var currentLabel = new Label
         {
-            Text = Localization.T("dlg_export_prep"),
+            Text = "Preparing export...",
             AutoEllipsis = true,
             Dock = DockStyle.Top,
             Height = 24,
@@ -585,7 +846,7 @@ internal sealed class MainForm : Form
         };
         var cancelBtn = new Button
         {
-            Text = Localization.T("dlg_cancel"),
+            Text = "Cancel",
             Width = 92,
             Height = 28,
             Dock = DockStyle.Right
@@ -593,7 +854,7 @@ internal sealed class MainForm : Form
         cancelBtn.Click += (_, _) =>
         {
             cancelBtn.Enabled = false;
-            cancelBtn.Text = Localization.T("dlg_stopping");
+            cancelBtn.Text = "Stopping...";
             cts.Cancel();
         };
 
@@ -606,6 +867,7 @@ internal sealed class MainForm : Form
         pad.Controls.Add(bar);
         pad.Controls.Add(currentLabel);
         progressForm.Controls.Add(pad);
+        ThemeManager.ApplyTheme(progressForm);
 
         var progress = new Progress<(int Current, int Total, string CurrentLabel)>(p =>
         {
@@ -624,7 +886,7 @@ internal sealed class MainForm : Form
         {
             try
             {
-                res = await Task.Run(() => _service.ExportAllMedia(doc, outputDir, progress, cts.Token));
+                res = await Task.Run(() => _service.ExportAllMedia(doc, outputDir, progress, cts.Token, entriesToExport));
             }
             catch (Exception ex)
             {
@@ -647,7 +909,7 @@ internal sealed class MainForm : Form
 
         if (res == null) return;
 
-        string title = cts.IsCancellationRequested ? Localization.T("dlg_export_cancelled") : Localization.T("dlg_export_done");
+        string title = cts.IsCancellationRequested ? "Export Cancelled" : "Export All Assets";
         MessageBox.Show(
             this,
             $"Exported: {res.ExportedAssets} / {res.TotalAssets} assets{(cts.IsCancellationRequested ? " (cancelled)" : string.Empty)}\n\n" +
@@ -681,8 +943,8 @@ internal sealed class MainForm : Form
         {
             var res = MessageBox.Show(
                 this,
-                string.Format(Localization.T("dlg_backup_body"), Path.GetFileName(destination)),
-                Localization.T("dlg_backup_title"),
+                $"No backup exists yet for '{Path.GetFileName(destination)}'.\n\nCreate a one-time backup (.bak) before saving?\n(If Yes, it will be created once and never touched again.)",
+                "Create One-Time Backup?",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
 
@@ -742,7 +1004,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"Failed to save:\n{ex.Message}", "Save As Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Failed to save:\n{ex.Message}", "Save Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -802,6 +1064,17 @@ internal sealed class MainForm : Form
         _revertAllToolButton.Enabled = hasCurrent && ws!.Document.IsDirty;
         _exportAllMenuItem.Enabled = hasCurrent;
         _exportAllToolButton.Enabled = hasCurrent;
+        if (hasCurrent && ws!.IsFiltered)
+        {
+            string label = $"Export {ws.ActiveFilterLabel} ({ws.FilteredEntries.Count})";
+            _exportAllToolButton.Text = label;
+            _exportAllMenuItem.Text = label + "...";
+        }
+        else
+        {
+            _exportAllToolButton.Text = "Export All";
+            _exportAllMenuItem.Text = "&Export All Assets...";
+        }
         _closeTabMenuItem.Enabled = hasCurrent;
 
         _revertAssetMenuItem.Enabled = hasAsset && (ws!.SelectedEntry!.IsModified || ws.SelectedEntry.IsRemoved);
@@ -833,7 +1106,7 @@ internal sealed class MainForm : Form
         }
         else
         {
-            _statusMainLabel.Text = "Ready — Open or drop a Unity .assets file to start";
+            _statusMainLabel.Text = "Ready - Open or drop a Unity .assets file to start";
             _statusMainLabel.ToolTipText = string.Empty;
             _statusCountsLabel.Text = string.Empty;
         }
@@ -849,11 +1122,67 @@ internal sealed class MainForm : Form
     {
         if (e.Data?.GetData(DataFormats.FileDrop) is string[] files)
         {
-            foreach (string file in files)
+            foreach (string path in files)
             {
-                if (File.Exists(file))
-                    OpenFile(file);
+                if (Directory.Exists(path))
+                    OpenFolder(path);
+                else if (File.Exists(path))
+                    OpenFile(path);
             }
+        }
+    }
+
+    private async Task CheckForUpdatesAsync(bool silent)
+    {
+        var (available, info, error) = await UpdateCheckService.CheckForUpdatesAsync();
+        if (IsDisposed)
+            return;
+
+        if (available && info != null)
+        {
+            string notesPreview = string.Empty;
+            if (!string.IsNullOrWhiteSpace(info.Notes))
+            {
+                string trimmed = info.Notes.Trim();
+                if (trimmed.Length > 300)
+                    trimmed = trimmed[..300] + "...";
+                notesPreview = $"\n\n{trimmed}";
+            }
+
+            var choice = MessageBox.Show(
+                this,
+                $"A new version of AssetSalad is available: {info.TagName} (current: {UpdateCheckService.CurrentVersionDisplay}).{notesPreview}\n\nOpen the release page on GitHub?",
+                "Update Available",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information);
+
+            if (choice == DialogResult.Yes)
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(info.ReleaseUrl)
+                    {
+                        UseShellExecute = true
+                    });
+                }
+                catch
+                {
+                    // Ignore shell launch error
+                }
+            }
+            return;
+        }
+
+        if (silent)
+            return;
+
+        if (!string.IsNullOrEmpty(error))
+        {
+            MessageBox.Show(this, $"Could not check for updates:\n{error}", "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        else
+        {
+            MessageBox.Show(this, $"You are running the latest version ({UpdateCheckService.CurrentVersionDisplay}).", "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
@@ -867,6 +1196,7 @@ internal sealed class MainForm : Form
                 return;
             }
         }
+        ThemeManager.ThemeChanged -= OnThemeChanged;
         _service.Dispose();
     }
 }

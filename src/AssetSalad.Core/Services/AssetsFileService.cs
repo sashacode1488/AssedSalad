@@ -15,8 +15,10 @@ namespace AssetSalad.Core.Services;
 public sealed class AssetsFileService : IDisposable
 {
     private readonly AssetsManager _manager = new();
+    private readonly Dictionary<string, OpenAssetsDocument> _openDocs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, OpenAssetsDocument> _externalDocs = new(StringComparer.OrdinalIgnoreCase);
     private string? _loadedManagedDir;
+    private string? _loadedClassDbVersion;
 
     public bool HasClassPackage => _manager.ClassPackage != null;
 
@@ -111,27 +113,58 @@ public sealed class AssetsFileService : IDisposable
         return docs;
     }
 
+    private static bool IsDocumentReadable(OpenAssetsDocument? doc) =>
+        doc?.Instance?.file?.Reader?.BaseStream is { CanRead: true };
+
     public OpenAssetsDocument OpenAssetsFile(string filePath)
     {
-        if (!File.Exists(filePath))
-            throw new FileNotFoundException("Assets file not found.", filePath);
+        string fullPath = Path.GetFullPath(filePath);
+        if (!File.Exists(fullPath))
+            throw new FileNotFoundException("Assets file not found.", fullPath);
 
-        TryEnsureMonoTempGenerator(filePath);
+        if (_externalDocs.TryGetValue(fullPath, out var existingExt) && IsDocumentReadable(existingExt))
+        {
+            _externalDocs.Remove(fullPath);
+            _openDocs[fullPath] = existingExt;
+            return existingExt;
+        }
+
+        TryEnsureMonoTempGenerator(fullPath);
 
         // If already loaded in manager at this path, unload first to get a clean instance
         var existing = _manager.Files.FirstOrDefault(f =>
-            string.Equals(f.path, filePath, StringComparison.OrdinalIgnoreCase));
+            string.Equals(f.path, fullPath, StringComparison.OrdinalIgnoreCase));
         if (existing != null)
         {
             _manager.UnloadAssetsFile(existing);
         }
 
-        var inst = _manager.LoadAssetsFile(filePath, loadDeps: false);
+        var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
         TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
 
         var doc = new OpenAssetsDocument
         {
-            FilePath = Path.GetFullPath(filePath),
+            FilePath = fullPath,
+            ContainerKind = UnityContainerKind.AssetsFile,
+            Instance = inst
+        };
+
+        PopulateDocumentMetadataAndEntries(doc);
+        _externalDocs.Remove(fullPath);
+        _openDocs[fullPath] = doc;
+        return doc;
+    }
+
+    private OpenAssetsDocument LoadExternalAssetsFile(string fullPath)
+    {
+        TryEnsureMonoTempGenerator(fullPath);
+
+        var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
+        TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
+
+        var doc = new OpenAssetsDocument
+        {
+            FilePath = fullPath,
             ContainerKind = UnityContainerKind.AssetsFile,
             Instance = inst
         };
@@ -144,9 +177,15 @@ public sealed class AssetsFileService : IDisposable
     {
         if (!HasClassPackage || string.IsNullOrEmpty(unityVersion))
             return;
+        if (_manager.ClassDatabase != null &&
+            string.Equals(_loadedClassDbVersion, unityVersion, StringComparison.OrdinalIgnoreCase))
+            return;
+
         try
         {
             _manager.LoadClassDatabaseFromPackage(unityVersion);
+            if (_manager.ClassDatabase != null)
+                _loadedClassDbVersion = unityVersion;
         }
         catch
         {
@@ -229,16 +268,19 @@ public sealed class AssetsFileService : IDisposable
         }
 
         string baseDir = Path.GetDirectoryName(doc.FilePath) ?? string.Empty;
-        string candidate = Path.Combine(baseDir, extFileName);
+        string candidate = Path.GetFullPath(Path.Combine(baseDir, extFileName));
         if (!File.Exists(candidate))
             return false;
 
-        if (_externalDocs.TryGetValue(candidate, out extDoc))
+        if (_openDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
+            return true;
+
+        if (_externalDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
             return true;
 
         try
         {
-            extDoc = OpenAssetsFile(candidate);
+            extDoc = LoadExternalAssetsFile(candidate);
             _externalDocs[candidate] = extDoc;
             return true;
         }
@@ -251,6 +293,11 @@ public sealed class AssetsFileService : IDisposable
 
     public void CloseDocument(OpenAssetsDocument doc)
     {
+        if (_openDocs.TryGetValue(doc.FilePath, out var openDoc) && ReferenceEquals(openDoc, doc))
+            _openDocs.Remove(doc.FilePath);
+        if (_externalDocs.TryGetValue(doc.FilePath, out var extDoc) && ReferenceEquals(extDoc, doc))
+            _externalDocs.Remove(doc.FilePath);
+
         _manager.UnloadAssetsFile(doc.Instance);
         if (doc.BundleInstance != null && doc.BundleInstance.loadedAssetsFiles.Count == 0)
             _manager.UnloadBundleFile(doc.BundleInstance);
@@ -376,6 +423,9 @@ public sealed class AssetsFileService : IDisposable
         var info = doc.Instance.file.GetAssetInfo(pathId);
         if (info == null)
             return null;
+
+        if (_manager.ClassDatabase == null && HasClassPackage && !string.IsNullOrEmpty(doc.UnityVersion))
+            TryLoadClassDbForVersion(doc.UnityVersion);
 
         try
         {
@@ -875,7 +925,13 @@ public sealed class AssetsFileService : IDisposable
             height = texFile.m_Height;
             formatName = ((TextureFormat)texFile.m_TextureFormat).ToString();
 
-            if (texFile.m_TextureFormat <= 0 &&
+            bool looksInvalid =
+                texFile.m_TextureFormat <= 0 ||
+                texFile.m_Width <= 0 ||
+                texFile.m_Height <= 0 ||
+                !Enum.IsDefined(typeof(TextureFormat), texFile.m_TextureFormat);
+
+            if (looksInvalid &&
                 TryReadUnity2022TextureFallback(doc, pathId, out int fbW, out int fbH, out int fbFmt, out int fbMips, out byte[] fbBytes))
             {
                 width = fbW;
@@ -930,60 +986,98 @@ public sealed class AssetsFileService : IDisposable
         rawTexBytes = Array.Empty<byte>();
 
         byte[] raw = GetAssetRawBytes(doc, pathId);
-        if (raw.Length < 80)
+        if (raw.Length < 48)
             return false;
 
         int nameLen = BitConverter.ToInt32(raw, 0);
         if (nameLen < 0 || nameLen > 4096 || 4 + nameLen > raw.Length)
             return false;
 
-        int pos = (4 + nameLen + 3) & ~3;
-        // m_ForcedFallbackFormat (4) + m_DownscaleFallback (1) + m_IsAlphaChannelOptional (1) + align (2) = 8 bytes
-        pos += 8;
-        if (pos + 24 > raw.Length)
-            return false;
+        int basePos = (4 + nameLen + 3) & ~3;
 
-        width = BitConverter.ToInt32(raw, pos);
-        height = BitConverter.ToInt32(raw, pos + 4);
-        int completeImageSize = BitConverter.ToInt32(raw, pos + 8);
-        // pos + 12 = m_MipsStripped
-        textureFormat = BitConverter.ToInt32(raw, pos + 16);
-        mipCount = Math.Max(1, BitConverter.ToInt32(raw, pos + 20));
+        // Try layout combinations:
+        // - fallbackHeader: 8 (Unity 2017.3+: m_ForcedFallbackFormat + m_DownscaleFallback [+ m_IsAlphaChannelOptional]) or 0 (older)
+        // - hasMipsStripped: true (Unity 2020.1+) or false (Unity 2017–2019)
+        int[] headerSizes = { 8, 0 };
+        bool[] mipsStrippedOptions = { true, false };
 
-        if (width <= 0 || width > 16384 || height <= 0 || height > 16384 || textureFormat <= 0 || completeImageSize <= 0)
-            return false;
-
-        // Locate m_StreamData at the end of Texture2D: [int64 offset][int32 size == completeImageSize][int32 pathLen][utf8 path]
-        for (int sOff = raw.Length - 20; sOff >= pos + 24; sOff--)
+        foreach (int headerSize in headerSizes)
         {
-            int streamSize = BitConverter.ToInt32(raw, sOff + 8);
-            int pathLen = BitConverter.ToInt32(raw, sOff + 12);
-            if (streamSize != completeImageSize || pathLen <= 0 || pathLen > 260)
-                continue;
-            if (sOff + 16 + pathLen > raw.Length)
-                continue;
+            int pos = basePos + headerSize;
+            foreach (bool hasMipsStripped in mipsStrippedOptions)
+            {
+                int fmtOff = hasMipsStripped ? pos + 16 : pos + 12;
+                int mipOff = fmtOff + 4;
+                if (mipOff + 4 > raw.Length)
+                    continue;
 
-            string streamPath = Encoding.UTF8.GetString(raw, sOff + 16, pathLen);
-            long streamOffset = BitConverter.ToInt64(raw, sOff);
-            if (streamOffset < 0)
-                continue;
+                int w = BitConverter.ToInt32(raw, pos);
+                int h = BitConverter.ToInt32(raw, pos + 4);
+                int completeSize = BitConverter.ToInt32(raw, pos + 8);
+                int fmt = BitConverter.ToInt32(raw, fmtOff);
+                int mips = BitConverter.ToInt32(raw, mipOff);
 
-            string? dir = Path.GetDirectoryName(doc.FilePath);
-            if (string.IsNullOrEmpty(dir))
-                return false;
+                if (w <= 0 || w > 16384 || h <= 0 || h > 16384 || completeSize <= 0)
+                    continue;
+                if (fmt <= 0 || !Enum.IsDefined(typeof(TextureFormat), fmt))
+                    continue;
+                if (mips < 1 || mips > 20)
+                    continue;
 
-            string resFile = Path.Combine(dir, Path.GetFileName(streamPath));
-            if (!File.Exists(resFile))
-                return false;
+                // 1) Try inline image data: [int32 len == completeSize][bytes...]
+                for (int dOff = mipOff + 4; dOff + 4 <= raw.Length; dOff += 4)
+                {
+                    if (BitConverter.ToInt32(raw, dOff) != completeSize)
+                        continue;
+                    if ((long)dOff + 4 + completeSize > raw.Length)
+                        continue;
 
-            using var fs = new FileStream(resFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (streamOffset + streamSize > fs.Length)
-                return false;
+                    rawTexBytes = new byte[completeSize];
+                    Buffer.BlockCopy(raw, dOff + 4, rawTexBytes, 0, completeSize);
+                    width = w;
+                    height = h;
+                    textureFormat = fmt;
+                    mipCount = mips;
+                    return true;
+                }
 
-            rawTexBytes = new byte[streamSize];
-            fs.Seek(streamOffset, SeekOrigin.Begin);
-            fs.ReadExactly(rawTexBytes);
-            return true;
+                // 2) Try m_StreamData at the end of Texture2D: [int64 offset][int32 size == completeSize][int32 pathLen][utf8 path]
+                for (int sOff = raw.Length - 20; sOff >= mipOff + 4; sOff--)
+                {
+                    int streamSize = BitConverter.ToInt32(raw, sOff + 8);
+                    int pathLen = BitConverter.ToInt32(raw, sOff + 12);
+                    if (streamSize != completeSize || pathLen <= 0 || pathLen > 260)
+                        continue;
+                    if (sOff + 16 + pathLen > raw.Length)
+                        continue;
+
+                    string streamPath = Encoding.UTF8.GetString(raw, sOff + 16, pathLen);
+                    long streamOffset = BitConverter.ToInt64(raw, sOff);
+                    if (streamOffset < 0)
+                        continue;
+
+                    string? dir = Path.GetDirectoryName(doc.FilePath);
+                    if (string.IsNullOrEmpty(dir))
+                        continue;
+
+                    string resFile = Path.Combine(dir, Path.GetFileName(streamPath));
+                    if (!File.Exists(resFile))
+                        continue;
+
+                    using var fs = new FileStream(resFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (streamOffset + streamSize > fs.Length)
+                        continue;
+
+                    rawTexBytes = new byte[streamSize];
+                    fs.Seek(streamOffset, SeekOrigin.Begin);
+                    fs.ReadExactly(rawTexBytes);
+                    width = w;
+                    height = h;
+                    textureFormat = fmt;
+                    mipCount = mips;
+                    return true;
+                }
+            }
         }
 
         return false;
@@ -1563,14 +1657,16 @@ public sealed class AssetsFileService : IDisposable
         OpenAssetsDocument doc,
         string outputDirectory,
         IProgress<(int Current, int Total, string CurrentLabel)>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<AssetEntry>? entriesOverride = null)
     {
         Directory.CreateDirectory(outputDirectory);
         var result = new BatchExportResult();
         var createdDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        IReadOnlyList<AssetEntry> sourceEntries = entriesOverride ?? doc.Entries;
         int totalToExport = 0;
-        foreach (var e in doc.Entries)
+        foreach (var e in sourceEntries)
         {
             if (!e.IsRemoved)
                 totalToExport++;
@@ -1579,7 +1675,7 @@ public sealed class AssetsFileService : IDisposable
         int processed = 0;
         int reportStep = totalToExport > 500 ? 10 : (totalToExport > 100 ? 5 : 1);
 
-        foreach (var entry in doc.Entries)
+        foreach (var entry in sourceEntries)
         {
             if (entry.IsRemoved)
                 continue;
@@ -1710,7 +1806,9 @@ public sealed class AssetsFileService : IDisposable
     {
         _manager.MonoTempGenerator?.Dispose();
         _manager.MonoTempGenerator = null;
+        _openDocs.Clear();
         _externalDocs.Clear();
+        _loadedClassDbVersion = null;
         _manager.UnloadAll(unloadClassData: true);
     }
 }

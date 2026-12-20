@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Numerics;
+using AssetSalad.App.Services;
 using AssetSalad.Core.Services;
 
 namespace AssetSalad.App.Controls;
@@ -42,7 +43,7 @@ internal sealed class ParticlePreviewControl : Control
     public ParticlePreviewControl()
     {
         DoubleBuffered = true;
-        BackColor = Color.FromArgb(24, 27, 34);
+        BackColor = ThemeManager.Palette.ViewportBack;
         ForeColor = Color.FromArgb(215, 225, 235);
 
         _timer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -414,7 +415,7 @@ internal sealed class ParticlePreviewControl : Control
             }
         }
 
-        using var hudBrush = new SolidBrush(Color.FromArgb(190, 210, 220, 230));
+        using var hudBrush = new SolidBrush(Color.FromArgb(200, 218, 228));
         string state = _paused ? "Paused" : "Playing";
         g.DrawString($"{state}  •  Particles: {_particles.Count}  •  Rate: {_info.RateOverTime:0.#}/s  •  LMB: Rotate  RMB: Pan  Wheel: Zoom", Font, hudBrush, 10, h - 22);
     }
