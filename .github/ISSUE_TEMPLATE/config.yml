@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: AssetSalad Website & Guide
+    url: https://sashacode1488.github.io/AssetSalad/
+    about: Overview, screenshots, supported formats, and build guide
+  - name: Releases & Downloads
+    url: https://github.com/sashacode1488/AssetSalad/releases
+    about: Download the latest Windows build

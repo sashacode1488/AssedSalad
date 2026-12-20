@@ -1,5 +1,11 @@
 # AssetSalad
 
+[![CI](https://github.com/sashacode1488/AssetSalad/actions/workflows/ci.yml/badge.svg)](https://github.com/sashacode1488/AssetSalad/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/sashacode1488/AssetSalad?label=release)](https://github.com/sashacode1488/AssetSalad/releases/latest)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)](https://dotnet.microsoft.com/)
+[![License: GPLv3](https://img.shields.io/badge/license-GPLv3-green.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/website-GitHub%20Pages-1d7a36)](https://sashacode1488.github.io/AssetSalad/)
+
 Simple, classic C# / .NET 10 WinForms tool for **viewing and editing** Unity `.assets`, `level*`, `globalgamemanagers`, and `.unity3d` / `.bundle` files in one place.
 
 ## Download

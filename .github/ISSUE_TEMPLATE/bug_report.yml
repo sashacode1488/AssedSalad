@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a crash, broken preview, or export/repack issue in AssetSalad
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: assetsalad-version
+    attributes:
+      label: AssetSalad version
+      placeholder: "e.g. v1.2.0"
+    validations:
+      required: true
+  - type: input
+    id: unity-version
+    attributes:
+      label: Game / Unity version
+      placeholder: "e.g. Unity 2022.3.10f1 or Unity 3.5.6f4"
+    validations:
+      required: true
+  - type: dropdown
+    id: container
+    attributes:
+      label: File / container type
+      options:
+        - ".assets"
+        - ".unity3d / .bundle"
+        - ".apk"
+        - "level* / globalgamemanagers"
+        - "Other"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Select asset ...
+        3. Click ...
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or error message
+      description: Paste any error text or drag and drop screenshots here.
