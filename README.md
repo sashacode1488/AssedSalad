@@ -10,7 +10,8 @@ Simple, classic C# / .NET 10 WinForms tool for **viewing and editing** Unity `.a
 
 ## Download
 
-- **[AssetSalad-Release.zip](releases/AssetSalad-Release.zip)** (Windows x64, requires .NET 10 Desktop Runtime)
+- **[AssetSalad-Release-Standalone.zip](https://github.com/sashacode1488/AssetSalad/releases/latest/download/AssetSalad-Release-Standalone.zip)** (Windows x64, self-contained; no .NET install required)
+- **[AssetSalad-Release.zip](https://github.com/sashacode1488/AssetSalad/releases/latest/download/AssetSalad-Release.zip)** (Windows x64, small download; requires .NET 10 Desktop Runtime)
 
 ## Features
 
