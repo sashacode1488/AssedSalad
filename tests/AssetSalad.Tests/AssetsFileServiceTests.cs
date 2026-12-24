@@ -247,7 +247,7 @@ public sealed class AssetsFileServiceTests : IDisposable
         Assert.True(textEntry.IsModified);
         Assert.True(goEntry.IsRemoved);
 
-        // Revert single asset (#1) — doc stays dirty because #2 is still removed
+        // Revert single asset (#1): doc stays dirty because #2 is still removed
         Assert.True(service.RevertAsset(doc, 1));
         Assert.False(textEntry.IsModified);
         Assert.Equal(origTextSize, textEntry.ByteSize);
@@ -255,7 +255,7 @@ public sealed class AssetsFileServiceTests : IDisposable
         Assert.Equal("Hello from AssetSalad!", restoredText);
         Assert.True(doc.IsDirty);
 
-        // Re-edit #1, then RevertAll — restores both #1 and #2 and clears IsDirty
+        // Re-edit #1, then RevertAll: restores both #1 and #2 and clears IsDirty
         Assert.True(AssetObjectService.UpdateGameObject(service, doc, 1, "Temp", true, 0, 0, out _));
         service.RevertAll(doc);
         Assert.False(doc.IsDirty);

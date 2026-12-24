@@ -11,6 +11,7 @@ public sealed class MeshPreviewData
 {
     public string Name { get; init; } = string.Empty;
     public Vector3[] Vertices { get; init; } = Array.Empty<Vector3>();
+    public Vector3[]? Normals { get; init; }
     public int[] TriangleIndices { get; init; } = Array.Empty<int>();
     public int[] SubMeshTriangleStarts { get; init; } = Array.Empty<int>();
     public Vector2[]? Uv0 { get; init; }
@@ -93,7 +94,7 @@ public static class MeshExportService
                 return false;
             }
 
-            ComputeStreamLayout(channels, vertexCount, out int[] streamStrides, out int[] streamBaseOffsets);
+            ComputeStreamLayout(channels, vertexCount, vData.Length, out int[] streamStrides, out int[] streamBaseOffsets);
             var posCh = channels[0];
             var verts = new Vector3[vertexCount];
             for (int i = 0; i < vertexCount; i++)
@@ -105,7 +106,8 @@ public static class MeshExportService
                     ReadComponent(vData, off, 2, posCh.format));
             }
 
-            var indexBufField = meshField["m_IndexBuffer"]["Array"];
+            var indexBufContainer = meshField["m_IndexBuffer"];
+            var indexBufField = indexBufContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : indexBufContainer["Array"];
             byte[] indexBytes = indexBufField.IsDummy ? Array.Empty<byte>() : (indexBufField.AsByteArray ?? Array.Empty<byte>());
             if (indexBytes.Length == 0)
             {
@@ -119,31 +121,21 @@ public static class MeshExportService
             var subMeshStarts = new List<int>();
             int subMeshCount = 0;
 
-            var subMeshes = meshField["m_SubMeshes"]["Array"];
+            var subMeshesContainer = meshField["m_SubMeshes"];
+            var subMeshes = subMeshesContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : subMeshesContainer["Array"];
             if (!subMeshes.IsDummy && subMeshes.Children != null && subMeshes.Children.Count > 0)
             {
                 subMeshCount = subMeshes.Children.Count;
                 foreach (var sm in subMeshes.Children)
                 {
                     subMeshStarts.Add(triIndices.Count);
-                    int firstByte = sm["firstByte"].AsInt;
-                    int indexCount = sm["indexCount"].AsInt;
-                    int topology = sm["topology"].IsDummy ? 0 : sm["topology"].AsInt;
+                    int firstByte = sm["firstByte"].IsDummy ? 0 : sm["firstByte"].AsInt;
+                    int indexCount = sm["indexCount"].IsDummy ? 0 : sm["indexCount"].AsInt;
+                    int topology = sm["topology"].IsDummy
+                        ? (!sm["isTriStrip"].IsDummy && sm["isTriStrip"].AsUInt != 0 ? 2 : 0)
+                        : sm["topology"].AsInt;
                     int baseVertex = sm["baseVertex"].IsDummy ? 0 : sm["baseVertex"].AsInt;
-                    if (topology != 0) continue;
-
-                    for (int t = 0; t + 2 < indexCount; t += 3)
-                    {
-                        int i0 = ReadIndex(indexBytes, firstByte + t * indexSize, is32Bit) + baseVertex;
-                        int i1 = ReadIndex(indexBytes, firstByte + (t + 1) * indexSize, is32Bit) + baseVertex;
-                        int i2 = ReadIndex(indexBytes, firstByte + (t + 2) * indexSize, is32Bit) + baseVertex;
-                        if ((uint)i0 < (uint)vertexCount && (uint)i1 < (uint)vertexCount && (uint)i2 < (uint)vertexCount)
-                        {
-                            triIndices.Add(i0);
-                            triIndices.Add(i2);
-                            triIndices.Add(i1);
-                        }
-                    }
+                    AppendSubMeshTriangles(indexBytes, firstByte, indexCount, indexSize, is32Bit, baseVertex, vertexCount, topology, triIndices, flipWinding: true);
                 }
             }
             else
@@ -166,11 +158,13 @@ public static class MeshExportService
             }
 
             Vector2[]? uv0 = ExtractUv0(channels, streamStrides, streamBaseOffsets, vData, vertexCount);
+            Vector3[]? normals = ExtractNormals(channels, streamStrides, streamBaseOffsets, vData, vertexCount);
 
             previewData = new MeshPreviewData
             {
                 Name = meshName,
                 Vertices = verts,
+                Normals = normals,
                 TriangleIndices = triIndices.ToArray(),
                 SubMeshTriangleStarts = subMeshStarts.ToArray(),
                 Uv0 = uv0,
@@ -187,26 +181,79 @@ public static class MeshExportService
 
     private static List<(byte stream, byte offset, byte format, byte dimension)> ReadChannels(AssetTypeValueField vertexData)
     {
-        var channelsField = vertexData["m_Channels"]["Array"];
         var channels = new List<(byte stream, byte offset, byte format, byte dimension)>();
-        if (!channelsField.IsDummy && channelsField.Children != null)
+        var channelsContainer = vertexData["m_Channels"];
+        if (!channelsContainer.IsDummy)
         {
-            foreach (var ch in channelsField.Children)
+            var channelsField = channelsContainer["Array"];
+            if (!channelsField.IsDummy && channelsField.Children != null)
             {
-                channels.Add((
-                    ch["stream"].AsByte,
-                    ch["offset"].AsByte,
-                    ch["format"].AsByte,
-                    (byte)(ch["dimension"].AsByte & 0xF)
-                ));
+                foreach (var ch in channelsField.Children)
+                {
+                    channels.Add((
+                        ch["stream"].AsByte,
+                        ch["offset"].AsByte,
+                        ch["format"].AsByte,
+                        (byte)(ch["dimension"].AsByte & 0xF)
+                    ));
+                }
+                return channels;
             }
         }
+
+        // Legacy Unity 3.5.x m_Streams[4] layout (channelMask bitmask).
+        var streamFields = new List<AssetTypeValueField>();
+        var streamsArr = vertexData["m_Streams"];
+        if (!streamsArr.IsDummy && !streamsArr["Array"].IsDummy && streamsArr["Array"].Children != null)
+        {
+            streamFields.AddRange(streamsArr["Array"].Children);
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var sf = vertexData[$"m_Streams[{i}]"];
+                if (sf.IsDummy)
+                    sf = vertexData[$"m_Streams_{i}_"];
+                if (!sf.IsDummy)
+                    streamFields.Add(sf);
+            }
+        }
+
+        if (streamFields.Count == 0)
+            return channels;
+
+        // 6 standard channels: 0=Pos(f3), 1=Normal(f3), 2=Color(u8x4), 3=UV0(f2), 4=UV1(f2), 5=Tangent(f4)
+        var result = new (byte stream, byte offset, byte format, byte dimension)[6];
+        byte[] sizes = { 12, 12, 4, 8, 8, 16 };
+        byte[] formats = { 0, 0, 2, 0, 0, 0 }; // 0=Float32, 2=UNorm8
+        byte[] dims = { 3, 3, 4, 2, 2, 4 };
+
+        for (byte s = 0; s < streamFields.Count; s++)
+        {
+            var sf = streamFields[s];
+            uint mask = sf["channelMask"].IsDummy ? 0 : sf["channelMask"].AsUInt;
+            if (mask == 0) continue;
+
+            byte offset = 0;
+            for (int bit = 0; bit < 6; bit++)
+            {
+                if ((mask & (1u << bit)) != 0)
+                {
+                    result[bit] = (s, offset, formats[bit], dims[bit]);
+                    offset += sizes[bit];
+                }
+            }
+        }
+
+        channels.AddRange(result);
         return channels;
     }
 
     private static void ComputeStreamLayout(
         List<(byte stream, byte offset, byte format, byte dimension)> channels,
         int vertexCount,
+        int dataLength,
         out int[] streamStrides,
         out int[] streamBaseOffsets)
     {
@@ -220,15 +267,31 @@ public static class MeshExportService
                 streamStrides[ch.stream] = end;
         }
 
-        streamBaseOffsets = new int[maxStream + 1];
+        // Unity 2017+ aligns multi-stream vertex buffers to 16 bytes; older Unity uses 4 bytes.
+        // Try 16-byte alignment first and fall back to 4-byte alignment if the buffer is shorter.
+        streamBaseOffsets = ComputeOffsetsWithAlignment(streamStrides, vertexCount, alignment: 16);
+        int needed = maxStream >= 0 ? streamBaseOffsets[maxStream] + streamStrides[maxStream] * vertexCount : 0;
+        if (maxStream > 0 && needed > dataLength)
+            streamBaseOffsets = ComputeOffsetsWithAlignment(streamStrides, vertexCount, alignment: 4);
+    }
+
+    private static int[] ComputeOffsetsWithAlignment(int[] streamStrides, int vertexCount, int alignment)
+    {
+        var offsets = new int[streamStrides.Length];
+        int mask = alignment - 1;
         int running = 0;
-        for (int s = 0; s <= maxStream; s++)
+        for (int s = 0; s < streamStrides.Length; s++)
         {
-            streamBaseOffsets[s] = running;
-            running += streamStrides[s] * vertexCount;
-            if ((running & 3) != 0)
-                running = (running + 3) & ~3;
+            offsets[s] = running;
+            int streamSize = streamStrides[s] * vertexCount;
+            if (streamSize > 0)
+            {
+                running += streamSize;
+                if ((running & mask) != 0)
+                    running = (running + mask) & ~mask;
+            }
         }
+        return offsets;
     }
 
     public static bool TryExportObj(
@@ -275,20 +338,7 @@ public static class MeshExportService
                 return false;
             }
 
-            var channelsField = vertexData["m_Channels"]["Array"];
-            var channels = new List<(byte stream, byte offset, byte format, byte dimension)>();
-            if (!channelsField.IsDummy && channelsField.Children != null)
-            {
-                foreach (var ch in channelsField.Children)
-                {
-                    channels.Add((
-                        ch["stream"].AsByte,
-                        ch["offset"].AsByte,
-                        ch["format"].AsByte,
-                        (byte)(ch["dimension"].AsByte & 0xF)
-                    ));
-                }
-            }
+            var channels = ReadChannels(vertexData);
 
             if (channels.Count == 0)
             {
@@ -296,27 +346,8 @@ public static class MeshExportService
                 return false;
             }
 
-            // Compute stream strides and offsets
-            int maxStream = channels.Max(c => c.stream);
-            int[] streamStrides = new int[maxStream + 1];
-            foreach (var ch in channels)
-            {
-                if (ch.dimension == 0) continue;
-                int end = ch.offset + ch.dimension * GetFormatSize(ch.format);
-                if (end > streamStrides[ch.stream])
-                    streamStrides[ch.stream] = end;
-            }
-
-            int[] streamBaseOffsets = new int[maxStream + 1];
-            int running = 0;
-            for (int s = 0; s <= maxStream; s++)
-            {
-                streamBaseOffsets[s] = running;
-                running += streamStrides[s] * vertexCount;
-                // Align to 4 bytes between streams
-                if ((running & 3) != 0)
-                    running = (running + 3) & ~3;
-            }
+            // Compute stream strides and offsets (16-byte aligned with 4-byte fallback for legacy Unity)
+            ComputeStreamLayout(channels, vertexCount, vData.Length, out int[] streamStrides, out int[] streamBaseOffsets);
 
             var posCh = channels[0]; // Channel 0 = Position
             if (posCh.dimension < 3)
@@ -353,9 +384,9 @@ public static class MeshExportService
                 }
             }
 
-            // UV0 (channel 3 in Unity 2018+, or channel 4)
-            int uvChannelIdx = channels.Count > 4 && channels[4].dimension >= 2 ? 4
-                             : (channels.Count > 3 && channels[3].dimension >= 2 ? 3 : -1);
+            // Unity 2018+ has 14 channels (0=Pos, 1=Normal, 2=Tangent, 3=Color, 4=UV0, 5=UV1).
+            // Unity 3.5-2017.x has < 14 channels (0=Pos, 1=Normal, 2=Color, 3=UV0, 4=UV1).
+            int uvChannelIdx = ResolveUv0ChannelIndex(channels);
             bool hasUv = uvChannelIdx >= 0 && streamStrides[channels[uvChannelIdx].stream] > 0;
             if (hasUv)
             {
@@ -370,7 +401,8 @@ public static class MeshExportService
             }
 
             // Indices
-            var indexBufField = meshField["m_IndexBuffer"]["Array"];
+            var indexBufContainer = meshField["m_IndexBuffer"];
+            var indexBufField = indexBufContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : indexBufContainer["Array"];
             byte[] indexBytes = indexBufField.IsDummy ? Array.Empty<byte>() : (indexBufField.AsByteArray ?? Array.Empty<byte>());
             if (indexBytes.Length == 0)
             {
@@ -381,30 +413,25 @@ public static class MeshExportService
             bool is32Bit = !meshField["m_IndexFormat"].IsDummy && meshField["m_IndexFormat"].AsInt == 1;
             int indexSize = is32Bit ? 4 : 2;
 
-            var subMeshes = meshField["m_SubMeshes"]["Array"];
+            var subMeshesContainer = meshField["m_SubMeshes"];
+            var subMeshes = subMeshesContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : subMeshesContainer["Array"];
             if (!subMeshes.IsDummy && subMeshes.Children != null && subMeshes.Children.Count > 0)
             {
                 int subIdx = 0;
                 foreach (var sm in subMeshes.Children)
                 {
                     sb.AppendLine($"g submesh_{subIdx++}");
-                    int firstByte = sm["firstByte"].AsInt;
-                    int indexCount = sm["indexCount"].AsInt;
-                    int topology = sm["topology"].IsDummy ? 0 : sm["topology"].AsInt;
+                    int firstByte = sm["firstByte"].IsDummy ? 0 : sm["firstByte"].AsInt;
+                    int indexCount = sm["indexCount"].IsDummy ? 0 : sm["indexCount"].AsInt;
+                    int topology = sm["topology"].IsDummy
+                        ? (!sm["isTriStrip"].IsDummy && sm["isTriStrip"].AsUInt != 0 ? 2 : 0)
+                        : sm["topology"].AsInt;
                     int baseVertex = sm["baseVertex"].IsDummy ? 0 : sm["baseVertex"].AsInt;
 
-                    if (topology != 0)
-                        continue; // Only triangle list (topology 0)
-
-                    for (int t = 0; t + 2 < indexCount; t += 3)
-                    {
-                        int i0 = ReadIndex(indexBytes, firstByte + t * indexSize, is32Bit) + baseVertex + 1;
-                        int i1 = ReadIndex(indexBytes, firstByte + (t + 1) * indexSize, is32Bit) + baseVertex + 1;
-                        int i2 = ReadIndex(indexBytes, firstByte + (t + 2) * indexSize, is32Bit) + baseVertex + 1;
-
-                        // Flip winding for -x handedness conversion
-                        sb.AppendLine(FormatFace(i0, i2, i1, hasUv, hasNormals));
-                    }
+                    var tris = new List<int>();
+                    AppendSubMeshTriangles(indexBytes, firstByte, indexCount, indexSize, is32Bit, baseVertex, vertexCount, topology, tris, flipWinding: true);
+                    for (int t = 0; t + 2 < tris.Count; t += 3)
+                        sb.AppendLine(FormatFace(tris[t] + 1, tris[t + 1] + 1, tris[t + 2] + 1, hasUv, hasNormals));
                 }
             }
             else
@@ -443,16 +470,54 @@ public static class MeshExportService
             uint size = streamData["size"].AsUInt;
             if (!string.IsNullOrEmpty(sourcePath) && size > 0)
             {
+                string fileName = Path.GetFileName(sourcePath);
+
+                // First check inside the parent Unity3D bundle (e.g. data.unity3d / .bundle).
+                if (doc.BundleInstance?.file is { BlockAndDirInfo.DirectoryInfos: { } dirInfos, DataReader: { } bundleReader } &&
+                    bundleReader.BaseStream is { CanRead: true, CanSeek: true })
+                {
+                    foreach (var dirInfo in dirInfos)
+                    {
+                        if (!string.Equals(Path.GetFileName(dirInfo.Name), fileName, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        long readPos = dirInfo.Offset + (long)offset;
+                        if (offset + size <= (ulong)dirInfo.DecompressedSize &&
+                            readPos >= 0 && readPos + size <= bundleReader.BaseStream.Length)
+                        {
+                            lock (bundleReader)
+                            {
+                                long savedPos = bundleReader.Position;
+                                try
+                                {
+                                    bundleReader.Position = readPos;
+                                    byte[] buf = bundleReader.ReadBytes((int)size);
+                                    if (buf.Length == size)
+                                        return buf;
+                                }
+                                finally
+                                {
+                                    bundleReader.Position = savedPos;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                // Fallback: external .resS sibling file on disk.
                 string? dir = Path.GetDirectoryName(doc.FilePath);
-                string resPath = Path.Combine(dir ?? string.Empty, Path.GetFileName(sourcePath));
+                string resPath = Path.Combine(dir ?? string.Empty, fileName);
                 if (File.Exists(resPath))
                 {
-                    using var fs = File.OpenRead(resPath);
-                    fs.Seek((long)offset, SeekOrigin.Begin);
-                    byte[] buf = new byte[size];
-                    int read = fs.Read(buf, 0, (int)size);
-                    if (read == size)
+                    using var fs = new FileStream(resPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if ((long)offset + size <= fs.Length)
+                    {
+                        fs.Seek((long)offset, SeekOrigin.Begin);
+                        byte[] buf = new byte[size];
+                        fs.ReadExactly(buf);
                         return buf;
+                    }
                 }
             }
         }
@@ -494,6 +559,56 @@ public static class MeshExportService
             5 => BitConverter.ToInt16(data, off) / 32767f,
             _ => BitConverter.ToSingle(data, off)
         };
+    }
+
+    private static void AppendSubMeshTriangles(
+        byte[] indexBytes,
+        int firstByte,
+        int indexCount,
+        int indexSize,
+        bool is32Bit,
+        int baseVertex,
+        int vertexCount,
+        int topology,
+        List<int> outTris,
+        bool flipWinding)
+    {
+        if (topology == 0)
+        {
+            for (int t = 0; t + 2 < indexCount; t += 3)
+            {
+                int i0 = ReadIndex(indexBytes, firstByte + t * indexSize, is32Bit) + baseVertex;
+                int i1 = ReadIndex(indexBytes, firstByte + (t + 1) * indexSize, is32Bit) + baseVertex;
+                int i2 = ReadIndex(indexBytes, firstByte + (t + 2) * indexSize, is32Bit) + baseVertex;
+                if ((uint)i0 < (uint)vertexCount && (uint)i1 < (uint)vertexCount && (uint)i2 < (uint)vertexCount)
+                {
+                    outTris.Add(i0);
+                    outTris.Add(flipWinding ? i2 : i1);
+                    outTris.Add(flipWinding ? i1 : i2);
+                }
+            }
+        }
+        else if (topology == 2) // TriangleStrip (common in Unity 3.5 / mobile builds)
+        {
+            for (int t = 0; t + 2 < indexCount; t++)
+            {
+                int a = ReadIndex(indexBytes, firstByte + t * indexSize, is32Bit) + baseVertex;
+                int b = ReadIndex(indexBytes, firstByte + (t + 1) * indexSize, is32Bit) + baseVertex;
+                int c = ReadIndex(indexBytes, firstByte + (t + 2) * indexSize, is32Bit) + baseVertex;
+                if (a == b || b == c || a == c)
+                    continue;
+                if ((uint)a >= (uint)vertexCount || (uint)b >= (uint)vertexCount || (uint)c >= (uint)vertexCount)
+                    continue;
+
+                bool odd = (t & 1) == 1;
+                int i0 = a;
+                int i1 = odd ? c : b;
+                int i2 = odd ? b : c;
+                outTris.Add(i0);
+                outTris.Add(flipWinding ? i2 : i1);
+                outTris.Add(flipWinding ? i1 : i2);
+            }
+        }
     }
 
     private static int ReadIndex(byte[] data, int offset, bool is32Bit)
@@ -548,7 +663,7 @@ public static class MeshExportService
                 return false;
             }
 
-            ComputeStreamLayout(channels, vertexCount, out int[] streamStrides, out int[] streamBaseOffsets);
+            ComputeStreamLayout(channels, vertexCount, vData.Length, out int[] streamStrides, out int[] streamBaseOffsets);
 
             var posCh = channels[0];
             var vertices = new Vector3[vertexCount];
@@ -643,7 +758,8 @@ public static class MeshExportService
             }
 
             // Indices / SubMeshes
-            var indexBufField = meshField["m_IndexBuffer"]["Array"];
+            var indexBufContainer = meshField["m_IndexBuffer"];
+            var indexBufField = indexBufContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : indexBufContainer["Array"];
             byte[] indexBytes = indexBufField.IsDummy ? Array.Empty<byte>() : (indexBufField.AsByteArray ?? Array.Empty<byte>());
             if (indexBytes.Length == 0)
             {
@@ -664,34 +780,20 @@ public static class MeshExportService
                 BindPoses = bindPoseList.ToArray()
             };
 
-            var subMeshes = meshField["m_SubMeshes"]["Array"];
+            var subMeshesContainer = meshField["m_SubMeshes"];
+            var subMeshes = subMeshesContainer.IsDummy ? AssetTypeValueField.DUMMY_FIELD : subMeshesContainer["Array"];
             if (!subMeshes.IsDummy && subMeshes.Children != null && subMeshes.Children.Count > 0)
             {
                 foreach (var sm in subMeshes.Children)
                 {
-                    int firstByte = sm["firstByte"].AsInt;
-                    int indexCount = sm["indexCount"].AsInt;
-                    int topology = sm["topology"].IsDummy ? 0 : sm["topology"].AsInt;
+                    int firstByte = sm["firstByte"].IsDummy ? 0 : sm["firstByte"].AsInt;
+                    int indexCount = sm["indexCount"].IsDummy ? 0 : sm["indexCount"].AsInt;
+                    int topology = sm["topology"].IsDummy
+                        ? (!sm["isTriStrip"].IsDummy && sm["isTriStrip"].AsUInt != 0 ? 2 : 0)
+                        : sm["topology"].AsInt;
                     int baseVertex = sm["baseVertex"].IsDummy ? 0 : sm["baseVertex"].AsInt;
-                    if (topology != 0)
-                    {
-                        result.SubMeshes.Add(new SubMeshData());
-                        continue;
-                    }
-
                     var tris = new List<int>(indexCount);
-                    for (int t = 0; t + 2 < indexCount; t += 3)
-                    {
-                        int i0 = ReadIndex(indexBytes, firstByte + t * indexSize, is32Bit) + baseVertex;
-                        int i1 = ReadIndex(indexBytes, firstByte + (t + 1) * indexSize, is32Bit) + baseVertex;
-                        int i2 = ReadIndex(indexBytes, firstByte + (t + 2) * indexSize, is32Bit) + baseVertex;
-                        if ((uint)i0 < (uint)vertexCount && (uint)i1 < (uint)vertexCount && (uint)i2 < (uint)vertexCount)
-                        {
-                            tris.Add(i0);
-                            tris.Add(i2);
-                            tris.Add(i1);
-                        }
-                    }
+                    AppendSubMeshTriangles(indexBytes, firstByte, indexCount, indexSize, is32Bit, baseVertex, vertexCount, topology, tris, flipWinding: true);
                     result.SubMeshes.Add(new SubMeshData { TriangleIndices = tris.ToArray() });
                 }
             }
@@ -743,6 +845,44 @@ public static class MeshExportService
         };
     }
 
+    private static int ResolveUv0ChannelIndex(List<(byte stream, byte offset, byte format, byte dimension)> channels)
+    {
+        if (channels.Count >= 14)
+        {
+            if (channels[4].dimension >= 2) return 4;
+            return -1;
+        }
+        // Legacy Unity 3.5-2017.x layout: channel 3 is UV0, channel 4 is UV1 (lightmap).
+        if (channels.Count > 3 && channels[3].dimension >= 2) return 3;
+        if (channels.Count > 4 && channels[4].dimension >= 2) return 4;
+        return -1;
+    }
+
+    private static Vector3[]? ExtractNormals(
+        List<(byte stream, byte offset, byte format, byte dimension)> channels,
+        int[] streamStrides,
+        int[] streamBaseOffsets,
+        byte[] vData,
+        int vertexCount)
+    {
+        if (channels.Count <= 1 || channels[1].dimension < 3 || streamStrides[channels[1].stream] <= 0)
+            return null;
+
+        var nCh = channels[1];
+        var normals = new Vector3[vertexCount];
+        for (int i = 0; i < vertexCount; i++)
+        {
+            int off = streamBaseOffsets[nCh.stream] + i * streamStrides[nCh.stream] + nCh.offset;
+            var n = new Vector3(
+                -ReadComponent(vData, off, 0, nCh.format),
+                ReadComponent(vData, off, 1, nCh.format),
+                ReadComponent(vData, off, 2, nCh.format));
+            float lenSq = n.LengthSquared();
+            normals[i] = lenSq > 1e-10f ? n / MathF.Sqrt(lenSq) : Vector3.UnitY;
+        }
+        return normals;
+    }
+
     private static Vector2[]? ExtractUv0(
         List<(byte stream, byte offset, byte format, byte dimension)> channels,
         int[] streamStrides,
@@ -750,8 +890,7 @@ public static class MeshExportService
         byte[] vData,
         int vertexCount)
     {
-        int uvChannelIdx = channels.Count > 4 && channels[4].dimension >= 2 ? 4
-                         : (channels.Count > 3 && channels[3].dimension >= 2 ? 3 : -1);
+        int uvChannelIdx = ResolveUv0ChannelIndex(channels);
         if (uvChannelIdx < 0 || streamStrides[channels[uvChannelIdx].stream] <= 0)
             return null;
 
@@ -792,6 +931,7 @@ public static class MeshExportService
         {
             Name = geometry.Name,
             Vertices = geometry.Vertices,
+            Normals = geometry.Normals,
             TriangleIndices = allTris.ToArray(),
             SubMeshTriangleStarts = starts.ToArray(),
             Uv0 = geometry.Uv0,

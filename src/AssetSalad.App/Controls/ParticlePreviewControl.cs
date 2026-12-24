@@ -42,9 +42,13 @@ internal sealed class ParticlePreviewControl : Control
 
     public ParticlePreviewControl()
     {
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
         DoubleBuffered = true;
         BackColor = ThemeManager.Palette.ViewportBack;
         ForeColor = Color.FromArgb(215, 225, 235);
+        AccessibleName = "Particle system preview";
+        AccessibleDescription = "Live 3D particle system preview. Arrow keys orbit, Shift plus arrow keys pan, plus and minus zoom, Space pauses or resumes, and R resets the view.";
 
         _timer = new System.Windows.Forms.Timer { Interval = 16 };
         _timer.Tick += (_, _) => StepSimulation(0.016f);
@@ -213,6 +217,73 @@ internal sealed class ParticlePreviewControl : Control
         base.OnMouseWheel(e);
         float factor = e.Delta > 0 ? 1.12f : 0.89f;
         _zoom = Math.Clamp(_zoom * factor, 0.2f, 6.0f);
+        Invalidate();
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+    {
+        var key = keyData & Keys.KeyCode;
+        if (key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or
+            Keys.Add or Keys.Subtract or Keys.Oemplus or Keys.OemMinus or
+            Keys.Space or Keys.Home or Keys.R)
+            return true;
+        return base.IsInputKey(keyData);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        bool pan = (e.Modifiers & Keys.Shift) == Keys.Shift;
+        switch (e.KeyCode)
+        {
+            case Keys.Left:
+                if (pan) _panX -= 16f; else _yaw -= 0.12f;
+                break;
+            case Keys.Right:
+                if (pan) _panX += 16f; else _yaw += 0.12f;
+                break;
+            case Keys.Up:
+                if (pan) _panY -= 16f; else _pitch = Math.Clamp(_pitch - 0.12f, -1.5f, 1.5f);
+                break;
+            case Keys.Down:
+                if (pan) _panY += 16f; else _pitch = Math.Clamp(_pitch + 0.12f, -1.5f, 1.5f);
+                break;
+            case Keys.Add:
+            case Keys.Oemplus:
+                _zoom = Math.Clamp(_zoom * 1.12f, 0.2f, 6.0f);
+                break;
+            case Keys.Subtract:
+            case Keys.OemMinus:
+                _zoom = Math.Clamp(_zoom * 0.89f, 0.2f, 6.0f);
+                break;
+            case Keys.Space:
+                TogglePause();
+                e.Handled = true;
+                return;
+            case Keys.R:
+            case Keys.Home:
+                _yaw = 0.5f;
+                _pitch = 0.3f;
+                _zoom = 1.0f;
+                _panX = 0f;
+                _panY = 0f;
+                break;
+            default:
+                return;
+        }
+        e.Handled = true;
+        Invalidate();
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
         Invalidate();
     }
 
@@ -418,6 +489,12 @@ internal sealed class ParticlePreviewControl : Control
         using var hudBrush = new SolidBrush(Color.FromArgb(200, 218, 228));
         string state = _paused ? "Paused" : "Playing";
         g.DrawString($"{state}  •  Particles: {_particles.Count}  •  Rate: {_info.RateOverTime:0.#}/s  •  LMB: Rotate  RMB: Pan  Wheel: Zoom", Font, hudBrush, 10, h - 22);
+
+        if (Focused)
+        {
+            using var focusPen = new Pen(ThemeManager.Palette.Accent, 2f);
+            g.DrawRectangle(focusPen, 1, 1, Math.Max(0, w - 3), Math.Max(0, h - 3));
+        }
     }
 
     protected override void Dispose(bool disposing)

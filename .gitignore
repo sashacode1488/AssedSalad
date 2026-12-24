@@ -1,0 +1,31 @@
+# .NET build artifacts
+bin/
+obj/
+out/
+TestResults/
+*.user
+*.suo
+*.cache
+.vs/
+.vscode/
+
+# AssetSalad test exports and backups
+Backups/
+Granny_Export/
+basiks/
+*.assetsalad.tmp
+*.assetsalad.unpacked.tmp
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Release archives and local build drops
+dist/
+AssetSalad-Release/
+AssetSalad-Hotfix-Files/
+AssetSaladOneFile/
+*.zip
+replace_log.txt
+replace_err.txt
+Granny_Export_Report.md

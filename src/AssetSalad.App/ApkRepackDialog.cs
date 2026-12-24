@@ -198,17 +198,17 @@ internal sealed class ApkRepackDialog : Form
 
         if (!File.Exists(srcApk))
         {
-            MessageBox.Show(this, "Select a valid source APK file.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Localization.ShowMessageBox(this, "Select a valid source APK file.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (!Directory.Exists(dataDir))
         {
-            MessageBox.Show(this, "Select a valid folder containing modified Unity assets.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Localization.ShowMessageBox(this, "Select a valid folder containing modified Unity assets.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (string.IsNullOrWhiteSpace(outApk))
         {
-            MessageBox.Show(this, "Specify an output APK path.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Localization.ShowMessageBox(this, "Specify an output APK path.", "Repack APK", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -243,7 +243,7 @@ internal sealed class ApkRepackDialog : Form
 
             if (!outcome.ok)
             {
-                MessageBox.Show(this, outcome.err ?? "APK repack failed.", "Repack APK Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Localization.ShowMessageBox(this, outcome.err ?? "APK repack failed.", "Repack APK Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
 
@@ -254,7 +254,7 @@ internal sealed class ApkRepackDialog : Form
                 ? "\n\nNotes:\n- " + string.Join("\n- ", r.Warnings)
                 : string.Empty;
 
-            MessageBox.Show(
+            Localization.ShowMessageBox(
                 this,
                 $"Saved: {r.OutputApkPath}\n\n" +
                 $"Replaced: {r.EntriesReplaced}   Added: {r.EntriesAdded}   Copied: {r.EntriesCopied}\n" +

@@ -192,7 +192,40 @@ internal sealed class AudioPlayerControl : UserControl
         _volumeSlider.Invalidate();
     }
 
-    public void SetAudio(byte[]? wavBytes, string clipName, string? errorMessage = null)
+    public void SetLoading(string clipName)
+    {
+        StopAndDisposePlayback();
+        _wavBytes = null;
+        _hasAudio = false;
+        _totalDuration = TimeSpan.Zero;
+        _titleLabel.Text = string.IsNullOrWhiteSpace(clipName) ? "AudioClip" : clipName;
+        _metaLabel.Text = "Decoding audio...";
+        _waveform.SetPeaks(Array.Empty<float>());
+        _waveform.Progress = 0f;
+        _playPauseButton.Enabled = false;
+        _playPauseButton.Text = "Play";
+        _stopButton.Enabled = false;
+        _loopCheck.Enabled = false;
+        _timeLabel.Text = "00:00 / 00:00";
+    }
+
+    public static float[] ComputePeaks(byte[] wavBytes, int buckets = 512)
+    {
+        if (wavBytes is not { Length: > 44 })
+            return Array.Empty<float>();
+        try
+        {
+            using var ms = new MemoryStream(wavBytes, writable: false);
+            using var reader = new WaveFileReader(ms);
+            return ExtractWaveformPeaks(reader, buckets);
+        }
+        catch
+        {
+            return Array.Empty<float>();
+        }
+    }
+
+    public void SetAudio(byte[]? wavBytes, string clipName, string? errorMessage = null, float[]? precomputedPeaks = null)
     {
         StopAndDisposePlayback();
         _wavBytes = wavBytes;
@@ -231,7 +264,7 @@ internal sealed class AudioPlayerControl : UserControl
                 : $"{wavBytes.Length / (1024.0 * 1024.0):F2} MB";
 
             _metaLabel.Text = $"PCM WAV  •  {wf.SampleRate:N0} Hz  •  {chText}  •  {wf.BitsPerSample}-bit  •  {FormatDuration(_totalDuration)}  •  {sizeText}";
-            _waveform.SetPeaks(ExtractWaveformPeaks(probeReader, 512));
+            _waveform.SetPeaks(precomputedPeaks ?? ExtractWaveformPeaks(probeReader, 512));
             _waveform.Progress = 0f;
 
             _hasAudio = true;
@@ -338,7 +371,7 @@ internal sealed class AudioPlayerControl : UserControl
         catch (Exception ex)
         {
             StopAndDisposePlayback();
-            MessageBox.Show(this, $"Could not play audio:\n{ex.Message}", "Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Localization.ShowMessageBox(this, $"Could not play audio:\n{ex.Message}", "Playback Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using AssetsTools.NET;
+using AssetsTools.NET.Extra;
 using AssetSalad.Core.Models;
 using StbImageSharp;
 using StbImageWriteSharp;
@@ -345,7 +346,7 @@ public static class AssetObjectService
         bool found = false;
         foreach (var item in texEnvs.Children)
         {
-            if (string.Equals(item["first"].AsString, slotName, StringComparison.Ordinal))
+            if (string.Equals(ReadMatPropertyName(item["first"]), slotName, StringComparison.Ordinal))
             {
                 var texPtr = item["second"]["m_Texture"];
                 if (!texPtr.IsDummy)
@@ -367,6 +368,142 @@ public static class AssetObjectService
         service.CommitBaseField(doc, pathId, root);
         return true;
     }
+
+    public static bool TrySetMaterialMainTexture(
+        AssetsFileService service,
+        OpenAssetsDocument matDoc,
+        long matPathId,
+        int texFileId,
+        long texPathId,
+        out string? updatedSlot,
+        out string? error)
+    {
+        updatedSlot = null;
+        error = null;
+
+        var root = service.GetAssetBaseField(matDoc, matPathId);
+        if (root == null)
+        {
+            error = "Material has no TypeTree/ClassData schema.";
+            return false;
+        }
+
+        var texEnvs = GetNestedField(root, "m_SavedProperties", "m_TexEnvs", "Array");
+        if (texEnvs.IsDummy || texEnvs.Children == null)
+        {
+            error = "Material has no m_SavedProperties.m_TexEnvs field.";
+            return false;
+        }
+
+        AssetTypeValueField? bestItem = null;
+        string? bestSlot = null;
+        int bestPriority = 0;
+
+        foreach (var item in texEnvs.Children)
+        {
+            string propName = ReadMatPropertyName(item["first"]);
+            if (string.IsNullOrEmpty(propName))
+                continue;
+
+            int priority = propName.Equals("_MainTex", StringComparison.OrdinalIgnoreCase) ? 5
+                         : propName.Equals("_BaseMap", StringComparison.OrdinalIgnoreCase) ? 4
+                         : (propName.Contains("Albedo", StringComparison.OrdinalIgnoreCase) ||
+                            propName.Contains("Diffuse", StringComparison.OrdinalIgnoreCase)) ? 3
+                         : !IsNonDiffuseSlot(propName) ? 1
+                         : 0;
+
+            if (priority > bestPriority)
+            {
+                bestPriority = priority;
+                bestItem = item;
+                bestSlot = propName;
+                if (priority == 5)
+                    break;
+            }
+        }
+
+        if (bestItem == null)
+        {
+            bestItem = ValueBuilder.DefaultValueFieldFromArrayTemplate(texEnvs);
+            if (bestItem == null)
+            {
+                error = "Could not create a new texture slot in Material.";
+                return false;
+            }
+
+            WriteMatPropertyName(bestItem["first"], "_MainTex");
+            var envNew = bestItem["second"];
+            if (!envNew.IsDummy)
+            {
+                var scale = envNew["m_Scale"];
+                if (!scale.IsDummy)
+                {
+                    if (!scale["x"].IsDummy) scale["x"].AsFloat = 1f;
+                    if (!scale["y"].IsDummy) scale["y"].AsFloat = 1f;
+                }
+                var offset = envNew["m_Offset"];
+                if (!offset.IsDummy)
+                {
+                    if (!offset["x"].IsDummy) offset["x"].AsFloat = 0f;
+                    if (!offset["y"].IsDummy) offset["y"].AsFloat = 0f;
+                }
+            }
+
+            texEnvs.Children.Add(bestItem);
+            if (texEnvs.Value != null)
+                texEnvs.Value.AsArray = new AssetTypeArrayInfo { size = texEnvs.Children.Count };
+            bestSlot = "_MainTex";
+        }
+
+        var ptr = bestItem["second"]["m_Texture"];
+        if (ptr.IsDummy)
+        {
+            error = "Selected Material texture slot is missing m_Texture.";
+            return false;
+        }
+
+        ptr["m_FileID"].AsInt = texFileId;
+        ptr["m_PathID"].AsLong = texPathId;
+        service.CommitBaseField(matDoc, matPathId, root);
+        updatedSlot = bestSlot;
+        return true;
+    }
+
+    private static string ReadMatPropertyName(AssetTypeValueField field)
+    {
+        if (field.IsDummy)
+            return string.Empty;
+        if (field.Value?.ValueType == AssetValueType.String)
+            return field.AsString ?? string.Empty;
+        var nameField = field["name"];
+        return !nameField.IsDummy && nameField.Value?.ValueType == AssetValueType.String
+            ? (nameField.AsString ?? string.Empty)
+            : string.Empty;
+    }
+
+    private static void WriteMatPropertyName(AssetTypeValueField field, string value)
+    {
+        if (field.IsDummy)
+            return;
+        if (field.Value?.ValueType == AssetValueType.String)
+            field.AsString = value;
+        else if (!field["name"].IsDummy)
+            field["name"].AsString = value;
+    }
+
+    private static bool IsNonDiffuseSlot(string propName)
+        => propName.Contains("Bump", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Normal", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Metallic", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Gloss", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Rough", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Occlusion", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Parallax", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Emission", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Detail", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Mask", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Lightmap", StringComparison.OrdinalIgnoreCase)
+        || propName.Contains("Spec", StringComparison.OrdinalIgnoreCase);
 
     public static bool TryReplaceSpriteFromImage(
         AssetsFileService service,
@@ -556,9 +693,9 @@ public static class AssetObjectService
         if (root == null) return false;
 
         string name = root["m_Name"].IsDummy ? $"GameObject #{pathId}" : (root["m_Name"].AsString ?? $"GameObject #{pathId}");
-        bool isActive = root["m_IsActive"].IsDummy || root["m_IsActive"].AsBool;
-        uint layer = root["m_Layer"].IsDummy ? 0 : root["m_Layer"].AsUInt;
-        ushort tag = root["m_Tag"].IsDummy ? (ushort)0 : root["m_Tag"].AsUShort;
+        bool isActive = ReadBoolOrByte(root["m_IsActive"], defaultValue: true);
+        uint layer = root["m_Layer"].IsDummy || root["m_Layer"].Value == null ? 0 : root["m_Layer"].AsUInt;
+        ushort tag = root["m_Tag"].IsDummy || root["m_Tag"].Value == null ? (ushort)0 : root["m_Tag"].AsUShort;
 
         var components = new List<ComponentRef>();
         var compArr = GetNestedField(root, "m_Component", "Array");
@@ -567,20 +704,110 @@ public static class AssetObjectService
             foreach (var item in compArr.Children)
             {
                 var ptr = item["component"];
+                if (ptr.IsDummy)
+                    ptr = item["second"]; // Unity 3.5 / 4.x ComponentPair { first, second }
                 if (ptr.IsDummy) continue;
-                int fId = ptr["m_FileID"].AsInt;
-                long pId = ptr["m_PathID"].AsLong;
+                int fId = ptr["m_FileID"].IsDummy || ptr["m_FileID"].Value == null ? 0 : ptr["m_FileID"].AsInt;
+                long pId = ptr["m_PathID"].IsDummy || ptr["m_PathID"].Value == null ? 0 : ptr["m_PathID"].AsLong;
 
-                string typeName = fId == 0
-                    ? (doc.Entries.FirstOrDefault(e => e.PathId == pId)?.TypeName ?? "Component")
-                    : $"External({fId})";
+                AssetEntry? compEntry = fId == 0 ? doc.Entries.FirstOrDefault(e => e.PathId == pId) : null;
+                OpenAssetsDocument? compDoc = doc;
+                if (fId != 0)
+                {
+                    if (service.TryResolveExternalDocument(doc, fId, out compDoc) && compDoc != null)
+                        compEntry = compDoc.Entries.FirstOrDefault(e => e.PathId == pId);
+                    else
+                        compDoc = null;
+                }
+
+                string typeName = compEntry?.TypeName ?? (fId == 0 ? "Component" : $"External({fId})");
                 string display = ResolveEntryDisplay(doc, fId, pId);
+
+                if (compDoc != null && compEntry != null)
+                {
+                    if (string.Equals(typeName, "MonoBehaviour", StringComparison.OrdinalIgnoreCase) &&
+                        MonoScriptDecompilerService.TryReadMonoScriptMetadata(service, compDoc, pId, "MonoBehaviour", out var scriptMeta, out _) &&
+                        scriptMeta != null)
+                    {
+                        string asmShort = string.IsNullOrWhiteSpace(scriptMeta.AssemblyName)
+                            ? string.Empty
+                            : $" [{Path.GetFileNameWithoutExtension(scriptMeta.AssemblyName)}]";
+                        string offTag = scriptMeta.IsEnabled ? string.Empty : "[off] ";
+                        display = $"{offTag}{scriptMeta.FullTypeName}{asmShort}";
+                    }
+                    else if (ComponentEditService.IsEssentialTypeName(typeName))
+                    {
+                        var compInfo = ComponentEditService.ReadSingleComponentInfo(service, compDoc, pId, fId, compEntry);
+                        if (!string.IsNullOrWhiteSpace(compInfo.Summary))
+                            display = compInfo.Summary;
+                    }
+                    else if (string.Equals(typeName, "MeshFilter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var mf = service.GetAssetBaseField(compDoc, pId);
+                        var meshPtr = mf?["m_Mesh"];
+                        if (meshPtr != null && !meshPtr.IsDummy && meshPtr["m_PathID"].AsLong != 0)
+                        {
+                            int mfId = meshPtr["m_FileID"].AsInt;
+                            long mpId = meshPtr["m_PathID"].AsLong;
+                            display = $"Mesh: {ResolveEntryDisplay(compDoc, mfId, mpId)}";
+                        }
+                    }
+                    else if (string.Equals(typeName, "MeshRenderer", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(typeName, "SkinnedMeshRenderer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rField = service.GetAssetBaseField(compDoc, pId);
+                        var matsArr = rField != null && !rField["m_Materials"].IsDummy ? rField["m_Materials"]["Array"] : AssetTypeValueField.DUMMY_FIELD;
+                        if (!matsArr.IsDummy && matsArr.Children != null)
+                        {
+                            int matCount = matsArr.Children.Count;
+                            if (matCount == 1)
+                            {
+                                var mp = matsArr.Children[0];
+                                long mpId = mp["m_PathID"].AsLong;
+                                int mfId = mp["m_FileID"].AsInt;
+                                display = mpId != 0 ? $"Mat: {ResolveEntryDisplay(compDoc, mfId, mpId)}" : "Mat: (none)";
+                            }
+                            else
+                            {
+                                var firstMp = matCount > 0 ? matsArr.Children[0] : AssetTypeValueField.DUMMY_FIELD;
+                                long firstId = !firstMp.IsDummy ? firstMp["m_PathID"].AsLong : 0;
+                                int firstF = !firstMp.IsDummy ? firstMp["m_FileID"].AsInt : 0;
+                                display = firstId != 0
+                                    ? $"{matCount} mats ({ResolveEntryDisplay(compDoc, firstF, firstId)})"
+                                    : $"{matCount} material slot(s)";
+                            }
+                        }
+                    }
+                    else if (string.Equals(typeName, "SpriteRenderer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sr = service.GetAssetBaseField(compDoc, pId);
+                        var spPtr = sr?["m_Sprite"];
+                        if (spPtr != null && !spPtr.IsDummy && spPtr["m_PathID"].AsLong != 0)
+                            display = $"Sprite: {ResolveEntryDisplay(compDoc, spPtr["m_FileID"].AsInt, spPtr["m_PathID"].AsLong)}";
+                    }
+                }
+
                 components.Add(new ComponentRef(fId, pId, typeName, display));
             }
         }
 
         info = new GameObjectInfo(name, isActive, layer, tag, components);
         return true;
+    }
+
+    private static bool ReadBoolOrByte(AssetTypeValueField field, bool defaultValue)
+    {
+        if (field.IsDummy || field.Value == null)
+            return defaultValue;
+        return field.Value.ValueType switch
+        {
+            AssetValueType.Bool => field.AsBool,
+            AssetValueType.UInt8 => field.AsByte != 0,
+            AssetValueType.Int8 => field.AsSByte != 0,
+            AssetValueType.Int32 => field.AsInt != 0,
+            AssetValueType.UInt32 => field.AsUInt != 0,
+            _ => defaultValue
+        };
     }
 
     public static bool UpdateGameObject(
@@ -602,7 +829,13 @@ public static class AssetObjectService
         }
 
         if (!root["m_Name"].IsDummy) root["m_Name"].AsString = name;
-        if (!root["m_IsActive"].IsDummy) root["m_IsActive"].AsBool = isActive;
+        if (!root["m_IsActive"].IsDummy && root["m_IsActive"].Value != null)
+        {
+            if (root["m_IsActive"].Value.ValueType == AssetValueType.UInt8)
+                root["m_IsActive"].AsByte = isActive ? (byte)1 : (byte)0;
+            else
+                root["m_IsActive"].AsBool = isActive;
+        }
         if (!root["m_Layer"].IsDummy) root["m_Layer"].AsUInt = layer;
         if (!root["m_Tag"].IsDummy) root["m_Tag"].AsUShort = tag;
 

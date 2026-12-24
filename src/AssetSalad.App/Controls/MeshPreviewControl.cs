@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -9,13 +8,23 @@ using AssetSalad.Core.Services;
 namespace AssetSalad.App.Controls;
 
 /// <summary>
-/// Interactive software 3D viewport for previewing Unity Mesh assets.
-/// Supports left-drag orbit and mouse-wheel zoom.
+/// Hardware-accelerated OpenGL 3D viewport for previewing Unity Mesh assets.
+/// Compiles geometry and per-submesh textures onto the GPU for instant orbit/pan/zoom.
 /// </summary>
 internal sealed class MeshPreviewControl : Control
 {
     private MeshPreviewData? _mesh;
     private Vector3[] _normalizedVerts = Array.Empty<Vector3>();
+    private readonly List<byte[]?> _rawTexturePngs = new();
+    private readonly List<uint> _glTextureIds = new();
+    private uint _glDisplayList;
+    private uint _glWireDisplayList;
+    private bool _glDirty = true;
+
+    private IntPtr _hdc;
+    private IntPtr _hglrc;
+    private bool _glReady;
+
     private float _yaw = 0.6f;
     private float _pitch = 0.35f;
     private float _zoom = 1.0f;
@@ -24,11 +33,6 @@ internal sealed class MeshPreviewControl : Control
     private bool _wireframe = true;
     private bool _solid = true;
     private bool _enableLighting = true;
-    private readonly List<(int[]? Pixels, int Width, int Height)> _subMeshTextures = new();
-    private bool _hasAnyTexture;
-    private Bitmap? _frameBitmap;
-    private int[]? _colorBuf;
-    private float[]? _zBuf;
     private Point _lastMouse;
     private bool _orbiting;
     private bool _panning;
@@ -56,9 +60,138 @@ internal sealed class MeshPreviewControl : Control
 
     public MeshPreviewControl()
     {
-        DoubleBuffered = true;
+        SetStyle(
+            ControlStyles.Opaque |
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.Selectable,
+            true);
+        TabStop = true;
         BackColor = ThemeManager.Palette.ViewportBack;
         ForeColor = Color.FromArgb(200, 220, 200);
+        AccessibleName = "3D mesh preview";
+        AccessibleDescription = "Interactive 3D preview of the selected mesh. Arrow keys orbit, Shift plus arrow keys pan, plus and minus zoom, and R resets the view.";
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        InitOpenGl();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        DestroyOpenGl();
+        base.OnHandleDestroyed(e);
+    }
+
+    private void InitOpenGl()
+    {
+        DestroyOpenGl();
+        try
+        {
+            _hdc = GlNative.GetDC(Handle);
+            if (_hdc == IntPtr.Zero)
+                return;
+
+            var pfd = new GlNative.PIXELFORMATDESCRIPTOR
+            {
+                nSize = (ushort)Marshal.SizeOf<GlNative.PIXELFORMATDESCRIPTOR>(),
+                nVersion = 1,
+                dwFlags = GlNative.PFD_DRAW_TO_WINDOW | GlNative.PFD_SUPPORT_OPENGL | GlNative.PFD_DOUBLEBUFFER,
+                iPixelType = GlNative.PFD_TYPE_RGBA,
+                cColorBits = 32,
+                cDepthBits = 24,
+                iLayerType = GlNative.PFD_MAIN_PLANE
+            };
+
+            int format = GlNative.ChoosePixelFormat(_hdc, ref pfd);
+            if (format == 0 || !GlNative.SetPixelFormat(_hdc, format, ref pfd))
+            {
+                DestroyOpenGl();
+                return;
+            }
+
+            _hglrc = GlNative.wglCreateContext(_hdc);
+            if (_hglrc == IntPtr.Zero || !GlNative.wglMakeCurrent(_hdc, _hglrc))
+            {
+                DestroyOpenGl();
+                return;
+            }
+
+            GlNative.glEnable(GlNative.GL_DEPTH_TEST);
+            GlNative.glEnable(GlNative.GL_NORMALIZE);
+            GlNative.glEnable(GlNative.GL_COLOR_MATERIAL);
+            GlNative.glColorMaterial(GlNative.GL_FRONT_AND_BACK, GlNative.GL_AMBIENT_AND_DIFFUSE);
+            GlNative.glLightModeli(GlNative.GL_LIGHT_MODEL_TWO_SIDE, 1);
+            GlNative.glEnable(GlNative.GL_ALPHA_TEST);
+            GlNative.glAlphaFunc(GlNative.GL_GREATER, 0.08f);
+            GlNative.glEnable(GlNative.GL_BLEND);
+            GlNative.glBlendFunc(GlNative.GL_SRC_ALPHA, GlNative.GL_ONE_MINUS_SRC_ALPHA);
+            GlNative.glTexEnvi(GlNative.GL_TEXTURE_ENV, GlNative.GL_TEXTURE_ENV_MODE, (int)GlNative.GL_MODULATE);
+
+            GlNative.glLightfv(GlNative.GL_LIGHT0, GlNative.GL_AMBIENT, new[] { 0.30f, 0.32f, 0.34f, 1.0f });
+            GlNative.glLightfv(GlNative.GL_LIGHT0, GlNative.GL_DIFFUSE, new[] { 0.85f, 0.85f, 0.82f, 1.0f });
+            GlNative.glLightfv(GlNative.GL_LIGHT0, GlNative.GL_POSITION, new[] { 0.4f, 0.7f, 0.9f, 0.0f });
+
+            _glReady = true;
+            _glDirty = true;
+        }
+        catch
+        {
+            DestroyOpenGl();
+        }
+    }
+
+    private void DestroyOpenGl()
+    {
+        if (_hdc != IntPtr.Zero && _hglrc != IntPtr.Zero)
+        {
+            try
+            {
+                GlNative.wglMakeCurrent(_hdc, _hglrc);
+                ClearGlResources();
+                GlNative.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
+            }
+            catch
+            {
+                // Ignore cleanup failure
+            }
+        }
+
+        if (_hglrc != IntPtr.Zero)
+        {
+            try { GlNative.wglDeleteContext(_hglrc); } catch { /* ignore */ }
+            _hglrc = IntPtr.Zero;
+        }
+        if (_hdc != IntPtr.Zero)
+        {
+            try { GlNative.ReleaseDC(Handle, _hdc); } catch { /* ignore */ }
+            _hdc = IntPtr.Zero;
+        }
+        _glReady = false;
+    }
+
+    private void ClearGlResources()
+    {
+        if (_glDisplayList != 0)
+        {
+            GlNative.glDeleteLists(_glDisplayList, 1);
+            _glDisplayList = 0;
+        }
+        if (_glWireDisplayList != 0)
+        {
+            GlNative.glDeleteLists(_glWireDisplayList, 1);
+            _glWireDisplayList = 0;
+        }
+        if (_glTextureIds.Count > 0)
+        {
+            var unique = _glTextureIds.Where(id => id != 0).Distinct().ToArray();
+            if (unique.Length > 0)
+                GlNative.glDeleteTextures(unique.Length, unique);
+            _glTextureIds.Clear();
+        }
     }
 
     public void SetMesh(MeshPreviewData? mesh, byte[]? texturePng = null)
@@ -68,14 +201,15 @@ internal sealed class MeshPreviewControl : Control
     {
         _mesh = mesh;
         SetTextures(subMeshTexturePngs, invalidate: false);
+
         if (mesh == null || mesh.Vertices.Length == 0)
         {
             _normalizedVerts = Array.Empty<Vector3>();
+            _glDirty = true;
             Invalidate();
             return;
         }
 
-        // Center and normalize to [-1, 1] unit sphere using vertices referenced by triangles
         var min = new Vector3(float.MaxValue);
         var max = new Vector3(float.MinValue);
         if (mesh.TriangleIndices.Length > 0)
@@ -107,81 +241,18 @@ internal sealed class MeshPreviewControl : Control
         for (int i = 0; i < mesh.Vertices.Length; i++)
             _normalizedVerts[i] = (mesh.Vertices[i] - center) / extent;
 
+        _glDirty = true;
         ResetView();
     }
 
     public void SetTextures(IReadOnlyList<byte[]?>? pngList, bool invalidate = true)
     {
-        _subMeshTextures.Clear();
-        _hasAnyTexture = false;
-
+        _rawTexturePngs.Clear();
         if (pngList != null)
-        {
-            var cache = new Dictionary<byte[], (int[]? Pixels, int Width, int Height)>(ReferenceEqualityComparer.Instance);
-            foreach (var pngBytes in pngList)
-            {
-                if (pngBytes == null)
-                {
-                    _subMeshTextures.Add((null, 0, 0));
-                    continue;
-                }
-
-                if (!cache.TryGetValue(pngBytes, out var decoded))
-                {
-                    decoded = DecodeTexture(pngBytes);
-                    cache[pngBytes] = decoded;
-                }
-                if (decoded.Pixels != null)
-                    _hasAnyTexture = true;
-                _subMeshTextures.Add(decoded);
-            }
-        }
-
+            _rawTexturePngs.AddRange(pngList);
+        _glDirty = true;
         if (invalidate)
             Invalidate();
-    }
-
-    private static (int[]? Pixels, int Width, int Height) DecodeTexture(byte[]? pngBytes)
-    {
-        if (pngBytes is not { Length: > 0 })
-            return (null, 0, 0);
-
-        try
-        {
-            using var ms = new MemoryStream(pngBytes);
-            using var bmp = new Bitmap(ms);
-            using var argb = bmp.PixelFormat == PixelFormat.Format32bppArgb
-                ? null
-                : bmp.Clone(new Rectangle(0, 0, bmp.Width, bmp.Height), PixelFormat.Format32bppArgb);
-            var src = argb ?? bmp;
-            var rect = new Rectangle(0, 0, src.Width, src.Height);
-            var bd = src.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                int count = src.Width * src.Height;
-                var pixels = new int[count];
-                Marshal.Copy(bd.Scan0, pixels, 0, count);
-                return (pixels, src.Width, src.Height);
-            }
-            finally
-            {
-                src.UnlockBits(bd);
-            }
-        }
-        catch
-        {
-            return (null, 0, 0);
-        }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _frameBitmap?.Dispose();
-            _frameBitmap = null;
-        }
-        base.Dispose(disposing);
     }
 
     public void ResetView()
@@ -252,262 +323,361 @@ internal sealed class MeshPreviewControl : Control
     {
         base.OnMouseWheel(e);
         float factor = e.Delta > 0 ? 1.12f : 0.89f;
-        _zoom = Math.Clamp(_zoom * factor, 0.25f, 6.0f);
+        _zoom = Math.Clamp(_zoom * factor, 0.2f, 8.0f);
         Invalidate();
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+    {
+        var key = keyData & Keys.KeyCode;
+        if (key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or
+            Keys.Add or Keys.Subtract or Keys.Oemplus or Keys.OemMinus or
+            Keys.Home or Keys.R)
+            return true;
+        return base.IsInputKey(keyData);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        bool pan = (e.Modifiers & Keys.Shift) == Keys.Shift;
+        switch (e.KeyCode)
+        {
+            case Keys.Left:
+                if (pan) _panX -= 16f; else _yaw -= 0.12f;
+                break;
+            case Keys.Right:
+                if (pan) _panX += 16f; else _yaw += 0.12f;
+                break;
+            case Keys.Up:
+                if (pan) _panY -= 16f; else _pitch = Math.Clamp(_pitch - 0.12f, -1.5f, 1.5f);
+                break;
+            case Keys.Down:
+                if (pan) _panY += 16f; else _pitch = Math.Clamp(_pitch + 0.12f, -1.5f, 1.5f);
+                break;
+            case Keys.Add:
+            case Keys.Oemplus:
+                _zoom = Math.Clamp(_zoom * 1.12f, 0.2f, 8.0f);
+                break;
+            case Keys.Subtract:
+            case Keys.OemMinus:
+                _zoom = Math.Clamp(_zoom * 0.89f, 0.2f, 8.0f);
+                break;
+            case Keys.R:
+            case Keys.Home:
+                ResetView();
+                e.Handled = true;
+                return;
+            default:
+                return;
+        }
+        e.Handled = true;
+        Invalidate();
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
+    }
+
+    protected override void OnLostFocus(EventArgs e)
+    {
+        base.OnLostFocus(e);
+        Invalidate();
+    }
+
+    private void DrawFocusRing()
+    {
+        if (!Focused || !IsHandleCreated)
+            return;
+        using var g = Graphics.FromHwnd(Handle);
+        using var pen = new Pen(ThemeManager.Palette.Accent, 2f);
+        g.DrawRectangle(pen, 1, 1, Math.Max(0, ClientSize.Width - 3), Math.Max(0, ClientSize.Height - 3));
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs pevent)
+    {
+        if (!_glReady)
+            base.OnPaintBackground(pevent);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+        if (w <= 2 || h <= 2)
+            return;
 
         if (_mesh == null || _normalizedVerts.Length == 0 || _mesh.TriangleIndices.Length < 3)
         {
+            using (var bg = new SolidBrush(BackColor))
+                e.Graphics.FillRectangle(bg, ClientRectangle);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             using var brush = new SolidBrush(Color.FromArgb(159, 176, 192));
-            g.DrawString("Select a Mesh to preview in 3D", Font, brush, ClientRectangle, sf);
+            e.Graphics.DrawString("Select a Mesh to preview in 3D", Font, brush, ClientRectangle, sf);
+            DrawFocusRing();
             return;
         }
 
-        int w = ClientSize.Width;
-        int h = ClientSize.Height;
-        if (w <= 4 || h <= 4) return;
+        if (!_glReady)
+            InitOpenGl();
 
-        float scale = Math.Min(w, h) * 0.38f * _zoom;
-        float cx = w * 0.5f + _panX;
-        float cy = h * 0.5f + _panY;
-
-        var rot = Matrix4x4.CreateRotationY(_yaw) * Matrix4x4.CreateRotationX(_pitch);
-        var transformed = new Vector3[_normalizedVerts.Length];
-        var projected = new PointF[_normalizedVerts.Length];
-
-        for (int i = 0; i < _normalizedVerts.Length; i++)
+        if (!_glReady)
         {
-            var p = Vector3.Transform(_normalizedVerts[i], rot);
-            transformed[i] = p;
-            float persp = 3.2f / Math.Max(0.4f, 3.2f - p.Z);
-            projected[i] = new PointF(cx + p.X * scale * persp, cy - p.Y * scale * persp);
+            using (var bg = new SolidBrush(BackColor))
+                e.Graphics.FillRectangle(bg, ClientRectangle);
+            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using var brush = new SolidBrush(Color.FromArgb(200, 140, 140));
+            e.Graphics.DrawString("OpenGL context unavailable on this device.", Font, brush, ClientRectangle, sf);
+            DrawFocusRing();
+            return;
         }
 
-        int[] indices = _mesh.TriangleIndices;
-        int triCount = indices.Length / 3;
-        var lightDir = Vector3.Normalize(new Vector3(0.4f, 0.7f, 0.6f));
-        bool useTexturedRaster = _solid && _hasAnyTexture && _mesh.Uv0 != null && _mesh.Uv0.Length == _normalizedVerts.Length;
+        if (!GlNative.wglMakeCurrent(_hdc, _hglrc))
+            return;
 
-        if (useTexturedRaster)
+        if (_glDirty)
         {
-            RenderTextured(g, w, h, transformed, projected, indices, triCount, lightDir);
+            UploadMeshToGpu();
+            _glDirty = false;
         }
 
-        // Build depth-sorted visible triangles (for untextured solid or wireframe overlay)
-        if (!useTexturedRaster || _wireframe)
-        {
-            int step = triCount > 120000 ? 2 : 1;
-            var drawList = new List<(float depth, int i0, int i1, int i2, float shade)>(triCount / step);
+        GlNative.glViewport(0, 0, w, h);
+        GlNative.glClearColor(BackColor.R / 255f, BackColor.G / 255f, BackColor.B / 255f, 1f);
+        GlNative.glClear(GlNative.GL_COLOR_BUFFER_BIT | GlNative.GL_DEPTH_BUFFER_BIT);
 
-            for (int t = 0; t + 2 < indices.Length; t += 3 * step)
+        // Perspective projection matrix
+        float aspect = (float)w / Math.Max(1, h);
+        float fovRad = 45f * (MathF.PI / 180f);
+        var proj = Matrix4x4.CreatePerspectiveFieldOfView(fovRad, aspect, 0.05f, 50f);
+        GlNative.glMatrixMode(GlNative.GL_PROJECTION);
+        GlNative.glLoadMatrixf(ToColumnMajor(proj));
+
+        // Model-View matrix (pan + zoom + orbit)
+        float dist = 3.2f / Math.Max(0.15f, _zoom);
+        float panScale = dist * 0.0022f;
+        GlNative.glMatrixMode(GlNative.GL_MODELVIEW);
+        GlNative.glLoadIdentity();
+        GlNative.glTranslatef(_panX * panScale, -_panY * panScale, -dist);
+        GlNative.glRotatef(_pitch * (180f / MathF.PI), 1f, 0f, 0f);
+        GlNative.glRotatef(_yaw * (180f / MathF.PI), 0f, 1f, 0f);
+
+        if (_enableLighting)
+        {
+            GlNative.glEnable(GlNative.GL_LIGHTING);
+            GlNative.glEnable(GlNative.GL_LIGHT0);
+        }
+        else
+        {
+            GlNative.glDisable(GlNative.GL_LIGHTING);
+            GlNative.glDisable(GlNative.GL_LIGHT0);
+        }
+
+        if (_solid && _glDisplayList != 0)
+        {
+            GlNative.glPolygonMode(GlNative.GL_FRONT_AND_BACK, GlNative.GL_FILL);
+            GlNative.glCallList(_glDisplayList);
+        }
+
+        if (_wireframe && _glWireDisplayList != 0)
+        {
+            GlNative.glDisable(GlNative.GL_LIGHTING);
+            GlNative.glDisable(GlNative.GL_TEXTURE_2D);
+            GlNative.glEnable(GlNative.GL_POLYGON_OFFSET_LINE);
+            GlNative.glPolygonOffset(-1f, -1f);
+            GlNative.glPolygonMode(GlNative.GL_FRONT_AND_BACK, GlNative.GL_LINE);
+            GlNative.glLineWidth(1f);
+            GlNative.glColor4f(0.75f, 0.92f, 0.72f, _solid ? 0.35f : 0.85f);
+            GlNative.glCallList(_glWireDisplayList);
+            GlNative.glDisable(GlNative.GL_POLYGON_OFFSET_LINE);
+            GlNative.glPolygonMode(GlNative.GL_FRONT_AND_BACK, GlNative.GL_FILL);
+        }
+
+        GlNative.SwapBuffers(_hdc);
+        DrawFocusRing();
+    }
+
+    private void UploadMeshToGpu()
+    {
+        ClearGlResources();
+        if (_mesh == null || _normalizedVerts.Length == 0 || _mesh.TriangleIndices.Length < 3)
+            return;
+
+        // Upload unique submesh textures once
+        var texCache = new Dictionary<byte[], uint>(ReferenceEqualityComparer.Instance);
+        foreach (var pngBytes in _rawTexturePngs)
+        {
+            if (pngBytes is not { Length: > 0 })
+            {
+                _glTextureIds.Add(0);
+                continue;
+            }
+            if (!texCache.TryGetValue(pngBytes, out uint texId))
+            {
+                texId = CreateGlTextureFromPng(pngBytes);
+                texCache[pngBytes] = texId;
+            }
+            _glTextureIds.Add(texId);
+        }
+
+        var indices = _mesh.TriangleIndices;
+        var normals = _mesh.Normals;
+        bool hasNormals = normals != null && normals.Length == _normalizedVerts.Length;
+        var uv0 = _mesh.Uv0;
+        bool hasUv = uv0 != null && uv0.Length == _normalizedVerts.Length;
+        var smStarts = _mesh.SubMeshTriangleStarts.Length > 0 ? _mesh.SubMeshTriangleStarts : new[] { 0 };
+
+        // Solid (textured or shaded) display list
+        _glDisplayList = GlNative.glGenLists(1);
+        GlNative.glNewList(_glDisplayList, GlNative.GL_COMPILE);
+        for (int s = 0; s < smStarts.Length; s++)
+        {
+            int start = smStarts[s];
+            int end = s + 1 < smStarts.Length ? smStarts[s + 1] : indices.Length;
+            if (start >= end)
+                continue;
+
+            uint texId = s < _glTextureIds.Count ? _glTextureIds[s] : 0;
+            bool useTex = hasUv && texId != 0;
+            if (useTex)
+            {
+                GlNative.glEnable(GlNative.GL_TEXTURE_2D);
+                GlNative.glBindTexture(GlNative.GL_TEXTURE_2D, texId);
+                GlNative.glColor4f(1f, 1f, 1f, 1f);
+            }
+            else
+            {
+                GlNative.glDisable(GlNative.GL_TEXTURE_2D);
+                GlNative.glColor4f(0.42f, 0.69f, 0.45f, 1f);
+            }
+
+            GlNative.glBegin(GlNative.GL_TRIANGLES);
+            for (int t = start; t + 2 < end; t += 3)
             {
                 int i0 = indices[t];
                 int i1 = indices[t + 1];
                 int i2 = indices[t + 2];
+                if ((uint)i0 >= (uint)_normalizedVerts.Length ||
+                    (uint)i1 >= (uint)_normalizedVerts.Length ||
+                    (uint)i2 >= (uint)_normalizedVerts.Length)
+                    continue;
 
-                var v0 = transformed[i0];
-                var v1 = transformed[i1];
-                var v2 = transformed[i2];
+                var v0 = _normalizedVerts[i0];
+                var v1 = _normalizedVerts[i1];
+                var v2 = _normalizedVerts[i2];
+                var faceN = Vector3.Cross(v1 - v0, v2 - v0);
+                float nLen = faceN.Length();
+                faceN = nLen > 1e-6f ? faceN / nLen : Vector3.UnitY;
 
-                var normal = Vector3.Cross(v1 - v0, v2 - v0);
-                float len = normal.Length();
-                if (len < 1e-6f) continue;
-                normal /= len;
+                var n0 = hasNormals && normals![i0].LengthSquared() > 1e-8f ? normals[i0] : faceN;
+                var n1 = hasNormals && normals![i1].LengthSquared() > 1e-8f ? normals[i1] : faceN;
+                var n2 = hasNormals && normals![i2].LengthSquared() > 1e-8f ? normals[i2] : faceN;
 
-                float shade = _enableLighting
-                    ? 0.28f + 0.72f * Math.Max(0f, Math.Abs(Vector3.Dot(normal, lightDir)))
-                    : 1.0f;
-                float depth = (v0.Z + v1.Z + v2.Z) / 3f;
-                drawList.Add((depth, i0, i1, i2, shade));
+                GlNative.glNormal3f(n0.X, n0.Y, n0.Z);
+                if (useTex) GlNative.glTexCoord2f(uv0![i0].X, uv0[i0].Y);
+                GlNative.glVertex3f(v0.X, v0.Y, v0.Z);
+
+                GlNative.glNormal3f(n1.X, n1.Y, n1.Z);
+                if (useTex) GlNative.glTexCoord2f(uv0![i1].X, uv0[i1].Y);
+                GlNative.glVertex3f(v1.X, v1.Y, v1.Z);
+
+                GlNative.glNormal3f(n2.X, n2.Y, n2.Z);
+                if (useTex) GlNative.glTexCoord2f(uv0![i2].X, uv0[i2].Y);
+                GlNative.glVertex3f(v2.X, v2.Y, v2.Z);
             }
-
-            drawList.Sort((a, b) => a.depth.CompareTo(b.depth));
-
-            using var wirePen = new Pen(Color.FromArgb(useTexturedRaster ? 55 : 95, 190, 235, 180), 1f);
-            using var fillBrush = new SolidBrush(Color.White);
-            var triPts = new PointF[3];
-
-            foreach (var item in drawList)
-            {
-                triPts[0] = projected[item.i0];
-                triPts[1] = projected[item.i1];
-                triPts[2] = projected[item.i2];
-
-                if (_solid && !useTexturedRaster)
-                {
-                    int r = Math.Clamp((int)(95 * item.shade), 0, 255);
-                    int gr = Math.Clamp((int)(165 * item.shade), 0, 255);
-                    int b = Math.Clamp((int)(105 * item.shade), 0, 255);
-                    fillBrush.Color = Color.FromArgb(r, gr, b);
-                    g.FillPolygon(fillBrush, triPts);
-                }
-
-                if (_wireframe)
-                {
-                    g.DrawPolygon(wirePen, triPts);
-                }
-            }
+            GlNative.glEnd();
         }
+        GlNative.glDisable(GlNative.GL_TEXTURE_2D);
+        GlNative.glEndList();
 
-        using var hudBrush = new SolidBrush(Color.FromArgb(200, 220, 210));
-        g.DrawString("LMB: Rotate   •   RMB: Pan   •   Wheel: Zoom   •   DblClick: Reset", Font, hudBrush, 10, h - 22);
-    }
-
-    private void RenderTextured(
-        Graphics g,
-        int w,
-        int h,
-        Vector3[] transformed,
-        PointF[] projected,
-        int[] indices,
-        int triCount,
-        Vector3 lightDir)
-    {
-        int pixelCount = w * h;
-        if (_colorBuf == null || _colorBuf.Length != pixelCount)
-            _colorBuf = new int[pixelCount];
-        if (_zBuf == null || _zBuf.Length != pixelCount)
-            _zBuf = new float[pixelCount];
-
-        Array.Fill(_colorBuf, BackColor.ToArgb());
-        Array.Fill(_zBuf, float.NegativeInfinity);
-
-        var uv0 = _mesh!.Uv0!;
-        var smStarts = _mesh.SubMeshTriangleStarts;
-        int smIdx = 0;
-        int step = triCount > 120000 ? 2 : 1;
-
-        for (int t = 0; t + 2 < indices.Length; t += 3 * step)
+        // Wireframe display list
+        _glWireDisplayList = GlNative.glGenLists(1);
+        GlNative.glNewList(_glWireDisplayList, GlNative.GL_COMPILE);
+        GlNative.glBegin(GlNative.GL_TRIANGLES);
+        for (int t = 0; t + 2 < indices.Length; t += 3)
         {
-            while (smIdx + 1 < smStarts.Length && t >= smStarts[smIdx + 1])
-                smIdx++;
-
-            var texEntry = _subMeshTextures.Count > 0
-                ? _subMeshTextures[Math.Min(smIdx, _subMeshTextures.Count - 1)]
-                : (Pixels: (int[]?)null, Width: 0, Height: 0);
-            int[]? tex = texEntry.Pixels;
-            int tw = texEntry.Width;
-            int th = texEntry.Height;
-            if (tex == null || tw <= 0 || th <= 0)
-                continue;
-
             int i0 = indices[t];
             int i1 = indices[t + 1];
             int i2 = indices[t + 2];
-
-            var p0 = projected[i0];
-            var p1 = projected[i1];
-            var p2 = projected[i2];
-
-            float area = (p1.X - p0.X) * (p2.Y - p0.Y) - (p1.Y - p0.Y) * (p2.X - p0.X);
-            if (MathF.Abs(area) < 0.01f)
+            if ((uint)i0 >= (uint)_normalizedVerts.Length ||
+                (uint)i1 >= (uint)_normalizedVerts.Length ||
+                (uint)i2 >= (uint)_normalizedVerts.Length)
                 continue;
 
-            int minX = Math.Clamp((int)MathF.Floor(MathF.Min(p0.X, MathF.Min(p1.X, p2.X))), 0, w - 1);
-            int maxX = Math.Clamp((int)MathF.Ceiling(MathF.Max(p0.X, MathF.Max(p1.X, p2.X))), 0, w - 1);
-            int minY = Math.Clamp((int)MathF.Floor(MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y))), 0, h - 1);
-            int maxY = Math.Clamp((int)MathF.Ceiling(MathF.Max(p0.Y, MathF.Max(p1.Y, p2.Y))), 0, h - 1);
-            if (minX > maxX || minY > maxY)
-                continue;
-
-            float shade = 1.0f;
-            if (_enableLighting)
-            {
-                var normal = Vector3.Cross(transformed[i1] - transformed[i0], transformed[i2] - transformed[i0]);
-                float len = normal.Length();
-                if (len > 1e-6f)
-                    shade = 0.28f + 0.72f * Math.Max(0f, Math.Abs(Vector3.Dot(normal / len, lightDir)));
-            }
-
-            float invArea = 1f / area;
-            float z0 = transformed[i0].Z;
-            float z1 = transformed[i1].Z;
-            float z2 = transformed[i2].Z;
-            float iw0 = 1f / Math.Max(0.4f, 3.2f - z0);
-            float iw1 = 1f / Math.Max(0.4f, 3.2f - z1);
-            float iw2 = 1f / Math.Max(0.4f, 3.2f - z2);
-
-            var t0 = uv0[i0];
-            var t1 = uv0[i1];
-            var t2 = uv0[i2];
-            float u0w = t0.X * iw0, v0w = t0.Y * iw0;
-            float u1w = t1.X * iw1, v1w = t1.Y * iw1;
-            float u2w = t2.X * iw2, v2w = t2.Y * iw2;
-
-            for (int y = minY; y <= maxY; y++)
-            {
-                float py = y + 0.5f;
-                int rowOffset = y * w;
-                for (int x = minX; x <= maxX; x++)
-                {
-                    float px = x + 0.5f;
-                    float w0 = ((p1.X - px) * (p2.Y - py) - (p1.Y - py) * (p2.X - px)) * invArea;
-                    float w1 = ((p2.X - px) * (p0.Y - py) - (p2.Y - py) * (p0.X - px)) * invArea;
-                    float w2 = 1f - w0 - w1;
-
-                    if (w0 < -0.001f || w1 < -0.001f || w2 < -0.001f)
-                        continue;
-
-                    float z = w0 * z0 + w1 * z1 + w2 * z2;
-                    int idx = rowOffset + x;
-                    if (z <= _zBuf[idx])
-                        continue;
-
-                    float iw = w0 * iw0 + w1 * iw1 + w2 * iw2;
-                    if (iw <= 1e-6f)
-                        continue;
-                    float invIw = 1f / iw;
-                    float u = (w0 * u0w + w1 * u1w + w2 * u2w) * invIw;
-                    float v = (w0 * v0w + w1 * v1w + w2 * v2w) * invIw;
-                    u -= MathF.Floor(u);
-                    v -= MathF.Floor(v);
-
-                    int tx = Math.Clamp((int)(u * (tw - 1)), 0, tw - 1);
-                    int ty = Math.Clamp((int)((1f - v) * (th - 1)), 0, th - 1);
-                    int argb = tex[ty * tw + tx];
-                    byte a = (byte)(argb >> 24);
-                    if (a < 16)
-                        continue;
-
-                    _zBuf[idx] = z;
-                    if (shade < 0.999f)
-                    {
-                        int r = (int)(((argb >> 16) & 0xFF) * shade);
-                        int gr = (int)(((argb >> 8) & 0xFF) * shade);
-                        int b = (int)((argb & 0xFF) * shade);
-                        _colorBuf[idx] = (0xFF << 24) | (r << 16) | (gr << 8) | b;
-                    }
-                    else
-                    {
-                        _colorBuf[idx] = (0xFF << 24) | (argb & 0x00FFFFFF);
-                    }
-                }
-            }
+            var v0 = _normalizedVerts[i0];
+            var v1 = _normalizedVerts[i1];
+            var v2 = _normalizedVerts[i2];
+            GlNative.glVertex3f(v0.X, v0.Y, v0.Z);
+            GlNative.glVertex3f(v1.X, v1.Y, v1.Z);
+            GlNative.glVertex3f(v2.X, v2.Y, v2.Z);
         }
+        GlNative.glEnd();
+        GlNative.glEndList();
+    }
 
-        if (_frameBitmap == null || _frameBitmap.Width != w || _frameBitmap.Height != h)
-        {
-            _frameBitmap?.Dispose();
-            _frameBitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        }
-
-        var bd = _frameBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+    private static uint CreateGlTextureFromPng(byte[] pngBytes)
+    {
         try
         {
-            Marshal.Copy(_colorBuf, 0, bd.Scan0, pixelCount);
-        }
-        finally
-        {
-            _frameBitmap.UnlockBits(bd);
-        }
+            using var ms = new MemoryStream(pngBytes, writable: false);
+            using var raw = new Bitmap(ms);
+            using var argb = raw.PixelFormat == PixelFormat.Format32bppArgb
+                ? null
+                : raw.Clone(new Rectangle(0, 0, raw.Width, raw.Height), PixelFormat.Format32bppArgb);
+            var bmp = argb ?? raw;
 
-        g.DrawImageUnscaled(_frameBitmap, 0, 0);
+            // Flip vertically so OpenGL (bottom-left UV origin) matches Unity UVs.
+            bmp.RotateFlip(RotateFlipType.RotateNoneFlipY);
+
+            var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            var bd = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var ids = new uint[1];
+                GlNative.glGenTextures(1, ids);
+                uint id = ids[0];
+                GlNative.glBindTexture(GlNative.GL_TEXTURE_2D, id);
+                GlNative.glTexParameteri(GlNative.GL_TEXTURE_2D, GlNative.GL_TEXTURE_MIN_FILTER, GlNative.GL_LINEAR);
+                GlNative.glTexParameteri(GlNative.GL_TEXTURE_2D, GlNative.GL_TEXTURE_MAG_FILTER, GlNative.GL_LINEAR);
+                GlNative.glTexParameteri(GlNative.GL_TEXTURE_2D, GlNative.GL_TEXTURE_WRAP_S, GlNative.GL_REPEAT);
+                GlNative.glTexParameteri(GlNative.GL_TEXTURE_2D, GlNative.GL_TEXTURE_WRAP_T, GlNative.GL_REPEAT);
+                GlNative.glPixelStorei(GlNative.GL_UNPACK_ALIGNMENT, 1);
+                GlNative.glTexImage2D(
+                    GlNative.GL_TEXTURE_2D,
+                    0,
+                    (int)GlNative.GL_RGBA,
+                    bmp.Width,
+                    bmp.Height,
+                    0,
+                    GlNative.GL_BGRA_EXT,
+                    GlNative.GL_UNSIGNED_BYTE,
+                    bd.Scan0);
+                return id;
+            }
+            finally
+            {
+                bmp.UnlockBits(bd);
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static float[] ToColumnMajor(Matrix4x4 m) => new[]
+    {
+        m.M11, m.M12, m.M13, m.M14,
+        m.M21, m.M22, m.M23, m.M24,
+        m.M31, m.M32, m.M33, m.M34,
+        m.M41, m.M42, m.M43, m.M44
+    };
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            DestroyOpenGl();
+        base.Dispose(disposing);
     }
 }

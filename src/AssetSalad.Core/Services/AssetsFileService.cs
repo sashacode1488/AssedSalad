@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
@@ -14,13 +15,24 @@ namespace AssetSalad.Core.Services;
 /// </summary>
 public sealed class AssetsFileService : IDisposable
 {
+    private readonly object _managerLock = new();
     private readonly AssetsManager _manager = new();
     private readonly Dictionary<string, OpenAssetsDocument> _openDocs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, OpenAssetsDocument> _externalDocs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<OpenAssetsDocument> _rootDocs = new();
     private string? _loadedManagedDir;
     private string? _loadedClassDbVersion;
 
-    public bool HasClassPackage => _manager.ClassPackage != null;
+    public object SyncRoot => _managerLock;
+
+    public bool HasClassPackage
+    {
+        get
+        {
+            lock (_managerLock)
+                return _manager.ClassPackage != null;
+        }
+    }
 
     public AssetsFileService()
     {
@@ -30,7 +42,11 @@ public sealed class AssetsFileService : IDisposable
 
     public void LoadClassPackage(string tpkPath)
     {
-        _manager.LoadClassPackage(tpkPath);
+        lock (_managerLock)
+        {
+            _manager.LoadClassPackage(tpkPath);
+            _loadedClassDbVersion = null;
+        }
     }
 
     public static bool IsAssetBundleFile(string filePath)
@@ -75,42 +91,48 @@ public sealed class AssetsFileService : IDisposable
         if (!File.Exists(bundlePath))
             throw new FileNotFoundException("Bundle file not found.", bundlePath);
 
-        TryEnsureMonoTempGenerator(bundlePath);
-
-        var existing = _manager.Bundles.FirstOrDefault(b =>
-            string.Equals(b.path, bundlePath, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-            _manager.UnloadBundleFile(existing);
-
-        var bunInst = _manager.LoadBundleFile(bundlePath, unpackIfPacked: true);
-        var docs = new List<OpenAssetsDocument>();
-        var dirInfos = bunInst.file.BlockAndDirInfo.DirectoryInfos;
-
-        for (int i = 0; i < dirInfos.Count; i++)
+        lock (_managerLock)
         {
-            if (!bunInst.file.IsAssetsFile(i))
-                continue;
+            TryEnsureMonoTempGenerator(bundlePath);
 
-            var assetsInst = _manager.LoadAssetsFileFromBundle(bunInst, i, loadDeps: false);
-            TryLoadClassDbForVersion(assetsInst.file.Metadata.UnityVersion);
+            var existing = _manager.Bundles.FirstOrDefault(b =>
+                string.Equals(b.path, bundlePath, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+                _manager.UnloadBundleFile(existing);
 
-            var doc = new OpenAssetsDocument
+            var bunInst = _manager.LoadBundleFile(bundlePath, unpackIfPacked: true);
+            var docs = new List<OpenAssetsDocument>();
+            var dirInfos = bunInst.file.BlockAndDirInfo.DirectoryInfos;
+
+            for (int i = 0; i < dirInfos.Count; i++)
             {
-                FilePath = Path.GetFullPath(bundlePath),
-                ContainerKind = UnityContainerKind.Unity3dBundle,
-                BundleInstance = bunInst,
-                BundleEntryIndex = i,
-                BundleEntryName = bunInst.file.GetFileName(i),
-                Instance = assetsInst
-            };
-            PopulateDocumentMetadataAndEntries(doc);
-            docs.Add(doc);
+                if (!bunInst.file.IsAssetsFile(i))
+                    continue;
+
+                var assetsInst = _manager.LoadAssetsFileFromBundle(bunInst, i, loadDeps: false);
+                TryLoadClassDbForVersion(assetsInst.file.Metadata.UnityVersion);
+
+                var doc = new OpenAssetsDocument
+                {
+                    FilePath = Path.GetFullPath(bundlePath),
+                    ContainerKind = UnityContainerKind.Unity3dBundle,
+                    BundleInstance = bunInst,
+                    BundleEntryIndex = i,
+                    BundleEntryName = bunInst.file.GetFileName(i),
+                    Instance = assetsInst
+                };
+                PopulateDocumentMetadataAndEntries(doc);
+                docs.Add(doc);
+            }
+
+            foreach (var d in docs)
+                _rootDocs.Add(d);
+
+            if (docs.Count == 0)
+                throw new InvalidDataException("No .assets entries found inside this Unity3D bundle.");
+
+            return docs;
         }
-
-        if (docs.Count == 0)
-            throw new InvalidDataException("No .assets entries found inside this Unity3D bundle.");
-
-        return docs;
     }
 
     private static bool IsDocumentReadable(OpenAssetsDocument? doc) =>
@@ -122,95 +144,179 @@ public sealed class AssetsFileService : IDisposable
         if (!File.Exists(fullPath))
             throw new FileNotFoundException("Assets file not found.", fullPath);
 
-        if (_externalDocs.TryGetValue(fullPath, out var existingExt) && IsDocumentReadable(existingExt))
+        lock (_managerLock)
         {
+            if (_externalDocs.TryGetValue(fullPath, out var existingExt) && IsDocumentReadable(existingExt))
+            {
+                _externalDocs.Remove(fullPath);
+                _openDocs[fullPath] = existingExt;
+                _rootDocs.Add(existingExt);
+                return existingExt;
+            }
+
+            TryEnsureMonoTempGenerator(fullPath);
+
+            // If already loaded in manager at this path, unload first to get a clean instance
+            var existing = _manager.Files.FirstOrDefault(f =>
+                string.Equals(f.path, fullPath, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                _manager.UnloadAssetsFile(existing);
+            }
+
+            var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
+            TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
+
+            var doc = new OpenAssetsDocument
+            {
+                FilePath = fullPath,
+                ContainerKind = UnityContainerKind.AssetsFile,
+                Instance = inst
+            };
+
+            PopulateDocumentMetadataAndEntries(doc);
             _externalDocs.Remove(fullPath);
-            _openDocs[fullPath] = existingExt;
-            return existingExt;
+            _openDocs[fullPath] = doc;
+            _rootDocs.Add(doc);
+            return doc;
         }
-
-        TryEnsureMonoTempGenerator(fullPath);
-
-        // If already loaded in manager at this path, unload first to get a clean instance
-        var existing = _manager.Files.FirstOrDefault(f =>
-            string.Equals(f.path, fullPath, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-        {
-            _manager.UnloadAssetsFile(existing);
-        }
-
-        var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
-        TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
-
-        var doc = new OpenAssetsDocument
-        {
-            FilePath = fullPath,
-            ContainerKind = UnityContainerKind.AssetsFile,
-            Instance = inst
-        };
-
-        PopulateDocumentMetadataAndEntries(doc);
-        _externalDocs.Remove(fullPath);
-        _openDocs[fullPath] = doc;
-        return doc;
     }
 
     private OpenAssetsDocument LoadExternalAssetsFile(string fullPath)
     {
-        TryEnsureMonoTempGenerator(fullPath);
-
-        var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
-        TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
-
-        var doc = new OpenAssetsDocument
+        lock (_managerLock)
         {
-            FilePath = fullPath,
-            ContainerKind = UnityContainerKind.AssetsFile,
-            Instance = inst
-        };
+            TryEnsureMonoTempGenerator(fullPath);
 
-        PopulateDocumentMetadataAndEntries(doc);
-        return doc;
+            var inst = _manager.LoadAssetsFile(fullPath, loadDeps: false);
+            TryLoadClassDbForVersion(inst.file.Metadata.UnityVersion);
+
+            var doc = new OpenAssetsDocument
+            {
+                FilePath = fullPath,
+                ContainerKind = UnityContainerKind.AssetsFile,
+                Instance = inst
+            };
+
+            PopulateDocumentMetadataAndEntries(doc);
+            return doc;
+        }
     }
 
     private void TryLoadClassDbForVersion(string? unityVersion)
     {
-        if (!HasClassPackage || string.IsNullOrEmpty(unityVersion))
+        if (_manager.ClassPackage == null || string.IsNullOrEmpty(unityVersion))
             return;
         if (_manager.ClassDatabase != null &&
             string.Equals(_loadedClassDbVersion, unityVersion, StringComparison.OrdinalIgnoreCase))
             return;
 
+        string? prevVersion = _loadedClassDbVersion;
+        bool versionChanged = !string.Equals(prevVersion, unityVersion, StringComparison.OrdinalIgnoreCase);
         try
         {
             _manager.LoadClassDatabaseFromPackage(unityVersion);
             if (_manager.ClassDatabase != null)
                 _loadedClassDbVersion = unityVersion;
+            else
+                _loadedClassDbVersion = prevVersion;
+            if (versionChanged)
+                ClearTemplateCachesLocked();
         }
         catch
         {
             // Ignore if exact Unity version isn't in the package
+            _loadedClassDbVersion = _manager.ClassDatabase != null ? prevVersion : null;
+            if (versionChanged)
+                ClearTemplateCachesLocked();
         }
     }
 
     private void TryEnsureMonoTempGenerator(string filePath)
     {
-        string? dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
-        if (string.IsNullOrEmpty(dir)) return;
+        string? managedDir = FindManagedDirectoryUpwards(filePath);
+        if (managedDir == null) return;
 
-        string managedDir = Path.Combine(dir, "Managed");
-        if (!Directory.Exists(managedDir)) return;
-        if (string.Equals(_loadedManagedDir, managedDir, StringComparison.OrdinalIgnoreCase)) return;
+        lock (_managerLock)
+        {
+            EnsureMonoTempGeneratorForDirectoryCore(managedDir);
+        }
+    }
+
+    internal static string? FindManagedDirectoryUpwards(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+
+        string? dir;
+        try
+        {
+            dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        }
+        catch
+        {
+            return null;
+        }
+
+        for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(dir); depth++)
+        {
+            string candidate = Path.Combine(dir, "Managed");
+            if (IsMonoManagedDirectory(candidate)) return candidate;
+            dir = Path.GetDirectoryName(dir);
+        }
+        return null;
+    }
+
+    internal static bool IsMonoManagedDirectory(string candidateDir)
+    {
+        try
+        {
+            if (!Directory.Exists(candidateDir)) return false;
+            // Android IL2CPP also has a "Managed" folder, but it only holds Metadata/ and Resources/ with zero DLLs.
+            return Directory.EnumerateFiles(candidateDir, "*.dll", SearchOption.TopDirectoryOnly).Any();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void EnsureMonoTempGeneratorForDirectoryCore(string managedDir)
+    {
+        if (string.Equals(_loadedManagedDir, managedDir, StringComparison.OrdinalIgnoreCase) &&
+            _manager.MonoTempGenerator != null)
+            return;
 
         try
         {
+            var next = new MonoCecilTempGenerator(managedDir);
             _manager.MonoTempGenerator?.Dispose();
-            _manager.MonoTempGenerator = new MonoCecilTempGenerator(managedDir);
+            _manager.MonoTempGenerator = next;
             _loadedManagedDir = managedDir;
+            ClearTemplateCachesLocked();
         }
         catch
         {
             // Ignore if Managed assemblies cannot be loaded
+        }
+    }
+
+    /// <summary>
+    /// Ensures MonoCecil field schema generation is active for the Managed folder associated
+    /// with the given document (or a related script document). Returns the Managed directory on success.
+    /// </summary>
+    public string? EnsureMonoTempGeneratorForDocument(OpenAssetsDocument doc, string? relatedScriptFilePath = null)
+    {
+        string? managedDir = FindManagedDirectoryUpwards(doc.FilePath)
+            ?? FindManagedDirectoryUpwards(relatedScriptFilePath);
+        if (managedDir == null || !IsMonoManagedDirectory(managedDir)) return null;
+
+        lock (_managerLock)
+        {
+            EnsureMonoTempGeneratorForDirectoryCore(managedDir);
+            return _manager.MonoTempGenerator != null &&
+                   string.Equals(_loadedManagedDir, managedDir, StringComparison.OrdinalIgnoreCase)
+                ? managedDir
+                : null;
         }
     }
 
@@ -220,92 +326,174 @@ public sealed class AssetsFileService : IDisposable
         if (fileId <= 0)
             return false;
 
-        var externals = doc.Instance.file.Metadata.Externals;
-        if (fileId - 1 >= externals.Count)
-            return false;
-
-        string extFileName = Path.GetFileName(externals[fileId - 1].PathName ?? string.Empty);
-        if (string.IsNullOrEmpty(extFileName))
-            return false;
-
-        // First, if this document lives inside a .unity3d bundle, check sibling entries inside the same bundle.
-        if (doc.BundleInstance != null)
+        lock (_managerLock)
         {
-            string bundleCacheKey = $"{doc.FilePath}::{extFileName}";
-            if (_externalDocs.TryGetValue(bundleCacheKey, out extDoc))
+            var externals = doc.Instance.file.Metadata.Externals;
+            if (fileId - 1 >= externals.Count)
+                return false;
+
+            string extFileName = Path.GetFileName(externals[fileId - 1].PathName ?? string.Empty);
+            if (string.IsNullOrEmpty(extFileName))
+                return false;
+
+            // First, if this document lives inside a .unity3d bundle, check sibling entries inside the same bundle.
+            if (doc.BundleInstance != null)
+            {
+                string bundleCacheKey = $"{doc.FilePath}::{extFileName}";
+                if (_externalDocs.TryGetValue(bundleCacheKey, out extDoc))
+                    return true;
+
+                try
+                {
+                    var names = doc.BundleInstance.file.GetAllFileNames();
+                    for (int i = 0; i < names.Count; i++)
+                    {
+                        if (string.Equals(Path.GetFileName(names[i]), extFileName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            var extInst = _manager.LoadAssetsFileFromBundle(doc.BundleInstance, i, loadDeps: false);
+                            if (extInst != null)
+                            {
+                                extDoc = new OpenAssetsDocument
+                                {
+                                    FilePath = doc.FilePath,
+                                    ContainerKind = UnityContainerKind.Unity3dBundle,
+                                    BundleInstance = doc.BundleInstance,
+                                    BundleEntryIndex = i,
+                                    BundleEntryName = names[i],
+                                    Instance = extInst
+                                };
+                                PopulateDocumentMetadataAndEntries(extDoc);
+                                _externalDocs[bundleCacheKey] = extDoc;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall through to disk lookup
+                }
+            }
+
+            string baseDir = Path.GetDirectoryName(doc.FilePath) ?? string.Empty;
+            string candidate = Path.GetFullPath(Path.Combine(baseDir, extFileName));
+            if (!File.Exists(candidate))
+            {
+                string resCandidate = Path.GetFullPath(Path.Combine(baseDir, "Resources", extFileName));
+                if (!File.Exists(resCandidate))
+                    return false;
+                candidate = resCandidate;
+            }
+
+            if (_openDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
+                return true;
+
+            if (_externalDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
                 return true;
 
             try
             {
-                var names = doc.BundleInstance.file.GetAllFileNames();
-                for (int i = 0; i < names.Count; i++)
-                {
-                    if (string.Equals(Path.GetFileName(names[i]), extFileName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var extInst = _manager.LoadAssetsFileFromBundle(doc.BundleInstance, i, loadDeps: false);
-                        if (extInst != null)
-                        {
-                            extDoc = new OpenAssetsDocument
-                            {
-                                FilePath = doc.FilePath,
-                                ContainerKind = UnityContainerKind.Unity3dBundle,
-                                BundleInstance = doc.BundleInstance,
-                                BundleEntryIndex = i,
-                                BundleEntryName = names[i],
-                                Instance = extInst
-                            };
-                            PopulateDocumentMetadataAndEntries(extDoc);
-                            _externalDocs[bundleCacheKey] = extDoc;
-                            return true;
-                        }
-                    }
-                }
+                extDoc = LoadExternalAssetsFile(candidate);
+                _externalDocs[candidate] = extDoc;
+                return true;
             }
             catch
             {
-                // Fall through to disk lookup
+                extDoc = null;
+                return false;
             }
-        }
-
-        string baseDir = Path.GetDirectoryName(doc.FilePath) ?? string.Empty;
-        string candidate = Path.GetFullPath(Path.Combine(baseDir, extFileName));
-        if (!File.Exists(candidate))
-            return false;
-
-        if (_openDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
-            return true;
-
-        if (_externalDocs.TryGetValue(candidate, out extDoc) && IsDocumentReadable(extDoc))
-            return true;
-
-        try
-        {
-            extDoc = LoadExternalAssetsFile(candidate);
-            _externalDocs[candidate] = extDoc;
-            return true;
-        }
-        catch
-        {
-            extDoc = null;
-            return false;
         }
     }
 
     public void CloseDocument(OpenAssetsDocument doc)
     {
-        if (_openDocs.TryGetValue(doc.FilePath, out var openDoc) && ReferenceEquals(openDoc, doc))
-            _openDocs.Remove(doc.FilePath);
-        if (_externalDocs.TryGetValue(doc.FilePath, out var extDoc) && ReferenceEquals(extDoc, doc))
-            _externalDocs.Remove(doc.FilePath);
+        lock (_managerLock)
+        {
+            _rootDocs.Remove(doc);
+            if (_openDocs.TryGetValue(doc.FilePath, out var openDoc) && ReferenceEquals(openDoc, doc))
+                _openDocs.Remove(doc.FilePath);
+            if (_externalDocs.TryGetValue(doc.FilePath, out var extDoc) && ReferenceEquals(extDoc, doc))
+                _externalDocs.Remove(doc.FilePath);
 
-        _manager.UnloadAssetsFile(doc.Instance);
-        if (doc.BundleInstance != null && doc.BundleInstance.loadedAssetsFiles.Count == 0)
-            _manager.UnloadBundleFile(doc.BundleInstance);
+            _manager.UnloadAssetsFile(doc.Instance);
+            if (doc.BundleInstance != null && doc.BundleInstance.loadedAssetsFiles.Count == 0)
+                _manager.UnloadBundleFile(doc.BundleInstance);
+
+            if (_rootDocs.Count == 0)
+                CloseAllExternalDocsLocked();
+        }
+    }
+
+    private void CloseAllExternalDocsLocked()
+    {
+        if (_externalDocs.Count == 0)
+            return;
+
+        var extDocs = _externalDocs.Values.Distinct().ToList();
+        _externalDocs.Clear();
+        var bundleCandidates = new HashSet<BundleFileInstance>();
+        foreach (var ext in extDocs)
+        {
+            try
+            {
+                _manager.UnloadAssetsFile(ext.Instance);
+                if (ext.BundleInstance != null)
+                    bundleCandidates.Add(ext.BundleInstance);
+            }
+            catch
+            {
+                // Ignore already-unloaded external documents
+            }
+        }
+
+        foreach (var bun in bundleCandidates)
+        {
+            try
+            {
+                if (bun.loadedAssetsFiles.Count == 0)
+                    _manager.UnloadBundleFile(bun);
+            }
+            catch
+            {
+                // Ignore already-unloaded bundles
+            }
+        }
+    }
+
+    private static readonly string[] AssetManagerCacheFields =
+    {
+        "templateFieldCache",
+        "monoTemplateFieldCache",
+        "monoTypeTreeTemplateFieldCache",
+        "monoCldbTemplateFieldCache",
+        "refTypeManagerCache"
+    };
+
+    private void ClearTemplateCachesLocked()
+    {
+        try
+        {
+            var t = typeof(AssetsManager);
+            foreach (string name in AssetManagerCacheFields)
+            {
+                var field = t.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+                var cache = field?.GetValue(_manager);
+                if (cache == null) continue;
+                cache.GetType().GetMethod("Clear", Type.EmptyTypes)?.Invoke(cache, null);
+            }
+        }
+        catch
+        {
+            // Cache clearing is best-effort; worst case templates get rebuilt next time
+        }
     }
 
     private void PopulateDocumentMetadataAndEntries(OpenAssetsDocument doc)
     {
         var file = doc.Instance.file;
+        if (file.Header.Version == 9 && file.AssetInfos.Count == 0)
+            TryPopulateLegacyFormat9Metadata(file);
+
         doc.UnityVersion = file.Metadata.UnityVersion ?? string.Empty;
         doc.FormatVersion = file.Header.Version;
         doc.HasTypeTree = file.Metadata.TypeTreeEnabled;
@@ -315,6 +503,7 @@ public sealed class AssetsFileService : IDisposable
         {
             string typeName = ResolveTypeName(file, info);
             string assetName = TryReadAssetName(doc, info, typeName);
+            ulong streamedSize = TryReadStreamedSize(doc, info, typeName);
 
             doc.Entries.Add(new AssetEntry
             {
@@ -326,12 +515,226 @@ public sealed class AssetsFileService : IDisposable
                 OriginalName = assetName,
                 ByteSize = info.ByteSize,
                 OriginalByteSize = info.ByteSize,
+                StreamedSize = streamedSize,
                 ByteOffset = info.ByteOffset,
                 HasTypeTree = doc.HasTypeTree || _manager.ClassDatabase != null,
                 IsModified = doc.ModifiedFields.ContainsKey(info.PathId) || doc.ModifiedRawAssets.Contains(info.PathId),
                 IsRemoved = doc.RemovedAssets.Contains(info.PathId)
             });
         }
+    }
+
+    private ulong TryReadStreamedSize(OpenAssetsDocument doc, AssetFileInfo info, string typeName)
+    {
+        // Only streamed stub entries have tiny header sizes inside .assets.
+        if (info.ByteSize > 512)
+            return 0;
+
+        bool isTex = string.Equals(typeName, "Texture2D", StringComparison.OrdinalIgnoreCase);
+        bool isAudio = !isTex && string.Equals(typeName, "AudioClip", StringComparison.OrdinalIgnoreCase);
+        bool isVideo = !isTex && !isAudio && string.Equals(typeName, "VideoClip", StringComparison.OrdinalIgnoreCase);
+        if (!isTex && !isAudio && !isVideo)
+            return 0;
+
+        try
+        {
+            var field = GetAssetBaseField(doc, info.PathId);
+            if (field == null)
+                return 0;
+
+            if (isTex)
+            {
+                var stream = field["m_StreamData"];
+                if (!stream.IsDummy && !stream["size"].IsDummy && stream["size"].Value != null)
+                {
+                    ulong sz = stream["size"].AsULong;
+                    if (sz > 0) return sz;
+                }
+                if (!field["m_CompleteImageSize"].IsDummy && field["m_CompleteImageSize"].Value != null)
+                    return field["m_CompleteImageSize"].AsULong;
+            }
+            else if (isAudio)
+            {
+                var res = field["m_Resource"];
+                if (!res.IsDummy && !res["m_Size"].IsDummy && res["m_Size"].Value != null)
+                    return res["m_Size"].AsULong;
+            }
+            else if (isVideo)
+            {
+                var ext = field["m_ExternalResources"];
+                if (!ext.IsDummy && !ext["m_Size"].IsDummy && ext["m_Size"].Value != null)
+                    return ext["m_Size"].AsULong;
+            }
+        }
+        catch
+        {
+            // Ignore malformed stream metadata
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Fallback parser for Unity 3.5.x / 4.x (.assets format v9) files when AssetsTools.NET leaves AssetInfos empty.
+    /// Format 9 stores a 20-byte big-endian header, followed immediately by unityVersion, targetPlatform,
+    /// typeTreeCount, a 4-byte reserved/zero field, assetCount, and 20-byte little-endian AssetFileInfo entries.
+    /// </summary>
+    private static void TryPopulateLegacyFormat9Metadata(AssetsFile file)
+    {
+        var reader = file.Reader;
+        if (reader == null || reader.BaseStream is not { CanRead: true, CanSeek: true })
+            return;
+
+        lock (reader)
+        {
+            long savedPos = reader.Position;
+            try
+            {
+                reader.Position = 0;
+                if (reader.BaseStream.Length < 44)
+                    return;
+
+                byte[] hdr = reader.ReadBytes(20);
+                uint format = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(hdr.AsSpan(8, 4));
+                if (format != 9)
+                    return;
+
+                bool bigEndian = hdr[16] != 0;
+                if (bigEndian)
+                    return;
+
+                // Read null-terminated unityVersion string starting at offset 20.
+                var verBytes = new List<byte>(16);
+                while (reader.Position < reader.BaseStream.Length)
+                {
+                    byte b = reader.ReadByte();
+                    if (b == 0) break;
+                    verBytes.Add(b);
+                    if (verBytes.Count > 64) return;
+                }
+                string unityVer = Encoding.ASCII.GetString(verBytes.ToArray());
+                if (string.IsNullOrWhiteSpace(unityVer))
+                    return;
+
+                file.Metadata.UnityVersion = unityVer;
+                file.Metadata.TargetPlatform = reader.ReadUInt32();
+
+                int typeCount = reader.ReadInt32();
+                if (typeCount < 0 || typeCount > 100_000)
+                    return;
+
+                // Skip embedded TypeTree entries if present (format 9 uses recursive nodes).
+                for (int i = 0; i < typeCount; i++)
+                {
+                    reader.ReadInt32(); // classId
+                    if (!SkipLegacyTypeTreeNode(reader))
+                        return;
+                }
+
+                // Format 9 has a 4-byte zero/padding field before assetCount.
+                reader.ReadInt32();
+                int assetCount = reader.ReadInt32();
+                if (assetCount <= 0 || assetCount > 2_000_000)
+                    return;
+
+                if (reader.Position + (long)assetCount * 20 > reader.BaseStream.Length)
+                    return;
+
+                file.Metadata.AssetInfos.Clear();
+                for (int i = 0; i < assetCount; i++)
+                {
+                    int pathId = reader.ReadInt32();
+                    uint byteStart = reader.ReadUInt32();
+                    uint byteSize = reader.ReadUInt32();
+                    int typeId = reader.ReadInt32();
+                    ushort classId = reader.ReadUInt16();
+                    _ = reader.ReadUInt16(); // isDestroyed
+
+                    var info = new AssetFileInfo
+                    {
+                        PathId = pathId,
+                        ByteOffset = byteStart,
+                        ByteSize = byteSize,
+                        TypeId = classId != 0 ? classId : typeId,
+                        TypeIdOrIndex = classId != 0 ? classId : typeId
+                    };
+                    file.Metadata.AssetInfos.Add(info);
+                }
+
+                file.GenerateQuickLookup();
+
+                // Read externals if room remains.
+                if (reader.Position + 4 <= reader.BaseStream.Length)
+                {
+                    int extCount = reader.ReadInt32();
+                    if (extCount >= 0 && extCount < 10_000)
+                    {
+                        file.Metadata.Externals.Clear();
+                        for (int i = 0; i < extCount; i++)
+                        {
+                            string assetPath = ReadNullTerminatedString(reader);
+                            var guid = new GUID128();
+                            guid.Read(reader);
+                            var extType = (AssetsFileExternalType)reader.ReadInt32();
+                            string pathName = ReadNullTerminatedString(reader);
+                            file.Metadata.Externals.Add(new AssetsFileExternal
+                            {
+                                VirtualAssetPathName = assetPath,
+                                Guid = guid,
+                                Type = extType,
+                                PathName = pathName
+                            });
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Leave original state if legacy parse fails
+            }
+            finally
+            {
+                reader.Position = savedPos;
+            }
+        }
+    }
+
+    private static bool SkipLegacyTypeTreeNode(AssetsFileReader reader, int depth = 0)
+    {
+        if (depth > 64)
+            return false;
+
+        _ = ReadNullTerminatedString(reader); // type
+        _ = ReadNullTerminatedString(reader); // name
+        reader.ReadInt32(); // byteSize
+        reader.ReadInt32(); // index
+        reader.ReadInt32(); // isArray
+        reader.ReadInt32(); // version
+        reader.ReadInt32(); // metaFlag
+        int childCount = reader.ReadInt32();
+        if (childCount < 0 || childCount > 10_000)
+            return false;
+
+        for (int i = 0; i < childCount; i++)
+        {
+            if (!SkipLegacyTypeTreeNode(reader, depth + 1))
+                return false;
+        }
+        return true;
+    }
+
+    private static string ReadNullTerminatedString(AssetsFileReader reader)
+    {
+        var bytes = new List<byte>(32);
+        while (reader.Position < reader.BaseStream.Length)
+        {
+            byte b = reader.ReadByte();
+            if (b == 0)
+                break;
+            bytes.Add(b);
+            if (bytes.Count > 4096)
+                break;
+        }
+        return Encoding.UTF8.GetString(bytes.ToArray());
     }
 
     private string ResolveTypeName(AssetsFile file, AssetFileInfo info)
@@ -416,21 +819,112 @@ public sealed class AssetsFileService : IDisposable
     }
 
     public AssetTypeValueField? GetAssetBaseField(OpenAssetsDocument doc, long pathId)
+        => GetAssetBaseField(doc, pathId, out _);
+
+    public AssetTypeValueField? GetAssetBaseField(OpenAssetsDocument doc, long pathId, out int missingTrailingFields)
     {
-        if (doc.ModifiedFields.TryGetValue(pathId, out var cached))
-            return cached;
+        missingTrailingFields = 0;
+        lock (_managerLock)
+        {
+            if (doc.ModifiedFields.TryGetValue(pathId, out var cached))
+                return cached;
 
-        var info = doc.Instance.file.GetAssetInfo(pathId);
-        if (info == null)
-            return null;
+            var info = doc.Instance.file.GetAssetInfo(pathId);
+            if (info == null)
+                return null;
 
-        if (_manager.ClassDatabase == null && HasClassPackage && !string.IsNullOrEmpty(doc.UnityVersion))
-            TryLoadClassDbForVersion(doc.UnityVersion);
+            if (_manager.ClassPackage != null && !string.IsNullOrEmpty(doc.UnityVersion) &&
+                (_manager.ClassDatabase == null || !string.Equals(_loadedClassDbVersion, doc.UnityVersion, StringComparison.OrdinalIgnoreCase)))
+            {
+                TryLoadClassDbForVersion(doc.UnityVersion);
+            }
 
+            try
+            {
+                var field = _manager.GetBaseField(doc.Instance, info);
+                return field == null || field.IsDummy ? null : field;
+            }
+            catch
+            {
+                if (info.TypeId == (int)AssetClassID.MonoBehaviour)
+                    return TryReadBaseFieldWithZeroPadding(doc, info, out missingTrailingFields);
+                return null;
+            }
+        }
+    }
+
+    private const int TrailingFieldZeroPaddingBytes = 65536;
+
+    private AssetTypeValueField? TryReadBaseFieldWithZeroPadding(
+        OpenAssetsDocument doc,
+        AssetFileInfo info,
+        out int missingTrailingFields)
+    {
+        missingTrailingFields = 0;
         try
         {
-            var field = _manager.GetBaseField(doc.Instance, info);
-            return field == null || field.IsDummy ? null : field;
+            var template = _manager.GetTemplateBaseField(doc.Instance, info, AssetReadFlags.None);
+            if (template == null || template.Children == null || template.Children.Count == 0)
+                return null;
+
+            byte[] raw = GetAssetRawBytes(doc, info.PathId);
+            byte[] padded = new byte[raw.Length + TrailingFieldZeroPaddingBytes];
+            Buffer.BlockCopy(raw, 0, padded, 0, raw.Length);
+
+            var refMan = _manager.GetRefTypeManager(doc.Instance);
+            AssetTypeValueField? root;
+            long consumed;
+            using (var ms = new MemoryStream(padded, writable: false))
+            {
+                var reader = new AssetsFileReader(ms);
+                root = template.MakeValue(reader, 0, refMan);
+                consumed = reader.Position;
+            }
+
+            if (root == null || root.IsDummy)
+                return null;
+            if (consumed <= raw.Length)
+                return root;
+
+            // Find how many top-level fields are actually backed by the saved asset bytes.
+            // Trailing fields from a newer/modded script DLL are filled with defaults by the padding above.
+            int totalFields = template.Children.Count;
+            int lo = 1;
+            int hi = totalFields;
+            int readable = 0;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                bool ok = false;
+                try
+                {
+                    var probe = template.Clone();
+                    if (probe.Children.Count > mid)
+                        probe.Children.RemoveRange(mid, probe.Children.Count - mid);
+
+                    using var rawStream = new MemoryStream(raw, writable: false);
+                    var probeReader = new AssetsFileReader(rawStream);
+                    var probeField = probe.MakeValue(probeReader, 0, refMan);
+                    ok = probeField != null && !probeField.IsDummy && probeReader.Position <= raw.Length;
+                }
+                catch
+                {
+                    ok = false;
+                }
+
+                if (ok)
+                {
+                    readable = mid;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            missingTrailingFields = Math.Max(0, totalFields - readable);
+            return root;
         }
         catch
         {
@@ -440,26 +934,79 @@ public sealed class AssetsFileService : IDisposable
 
     public byte[] GetAssetRawBytes(OpenAssetsDocument doc, long pathId)
     {
-        if (doc.ModifiedFields.TryGetValue(pathId, out var modifiedField))
-            return modifiedField.WriteToByteArray();
-
-        var info = doc.Instance.file.GetAssetInfo(pathId)
-            ?? throw new KeyNotFoundException($"Asset PathId {pathId} not found.");
-
-        if (info.Replacer != null && info.IsReplacerPreviewable)
+        lock (_managerLock)
         {
-            using var ms = new MemoryStream();
-            using var writer = new AssetsFileWriter(ms);
-            info.Replacer.Write(writer, true);
-            return ms.ToArray();
+            if (doc.ModifiedFields.TryGetValue(pathId, out var modifiedField))
+                return modifiedField.WriteToByteArray();
+
+            var info = doc.Instance.file.GetAssetInfo(pathId)
+                ?? throw new KeyNotFoundException($"Asset PathId {pathId} not found.");
+
+            if (info.Replacer != null && info.IsReplacerPreviewable)
+            {
+                using var ms = new MemoryStream();
+                using var writer = new AssetsFileWriter(ms);
+                info.Replacer.Write(writer, true);
+                return ms.ToArray();
+            }
+
+            var reader = doc.Instance.file.Reader;
+            long absOffset = info.GetAbsoluteByteOffset(doc.Instance.file);
+            lock (reader)
+            {
+                reader.Position = absOffset;
+                return reader.ReadBytes((int)info.ByteSize);
+            }
         }
+    }
 
-        var reader = doc.Instance.file.Reader;
-        long absOffset = info.GetAbsoluteByteOffset(doc.Instance.file);
-        lock (reader)
+    public bool TryReadAssetSlice(OpenAssetsDocument doc, long pathId, int relativeOffset, Span<byte> destination)
+    {
+        if (relativeOffset < 0 || destination.Length == 0)
+            return false;
+
+        lock (_managerLock)
         {
-            reader.Position = absOffset;
-            return reader.ReadBytes((int)info.ByteSize);
+            if (doc.ModifiedFields.TryGetValue(pathId, out var modifiedField))
+            {
+                byte[] full = modifiedField.WriteToByteArray();
+                if (relativeOffset + destination.Length > full.Length)
+                    return false;
+                full.AsSpan(relativeOffset, destination.Length).CopyTo(destination);
+                return true;
+            }
+
+            var info = doc.Instance.file.GetAssetInfo(pathId);
+            if (info == null || (long)relativeOffset + destination.Length > info.ByteSize)
+                return false;
+
+            if (info.Replacer != null && info.IsReplacerPreviewable)
+            {
+                using var ms = new MemoryStream();
+                using var writer = new AssetsFileWriter(ms);
+                info.Replacer.Write(writer, true);
+                if (relativeOffset + destination.Length > ms.Length)
+                    return false;
+                ms.Position = relativeOffset;
+                return ms.Read(destination) == destination.Length;
+            }
+
+            var reader = doc.Instance.file.Reader;
+            long absOffset = info.GetAbsoluteByteOffset(doc.Instance.file) + relativeOffset;
+            lock (reader)
+            {
+                if (absOffset < 0 || absOffset + destination.Length > reader.BaseStream.Length)
+                    return false;
+                reader.BaseStream.Position = absOffset;
+                int totalRead = 0;
+                while (totalRead < destination.Length)
+                {
+                    int n = reader.BaseStream.Read(destination[totalRead..]);
+                    if (n <= 0) return false;
+                    totalRead += n;
+                }
+                return true;
+            }
         }
     }
 
@@ -914,60 +1461,260 @@ public sealed class AssetsFileService : IDisposable
         height = 0;
         formatName = string.Empty;
 
-        var root = GetAssetBaseField(doc, pathId);
-        if (root == null)
+        TextureFile? texFile = null;
+        byte[]? rawTexData = null;
+
+        lock (_managerLock)
+        {
+            var root = GetAssetBaseField(doc, pathId);
+            if (root == null)
+                return false;
+
+            try
+            {
+                texFile = TextureFile.ReadTextureFile(root);
+                width = texFile.m_Width;
+                height = texFile.m_Height;
+                formatName = ((TextureFormat)texFile.m_TextureFormat).ToString();
+
+                bool looksInvalid =
+                    texFile.m_TextureFormat <= 0 ||
+                    texFile.m_Width <= 0 ||
+                    texFile.m_Height <= 0 ||
+                    !Enum.IsDefined(typeof(TextureFormat), texFile.m_TextureFormat);
+
+                if (!looksInvalid && width > 0 && height > 0)
+                {
+                    byte[] texData = texFile.FillPictureData(doc.Instance);
+                    if (texData is { Length: > 0 })
+                        rawTexData = texData;
+                }
+
+                // Fallback: handle version/layout shifts (e.g. m_MipsStripped causing m_TextureFormat to read as 1/Alpha8).
+                if (rawTexData == null &&
+                    TryReadUnity2022TextureFallback(doc, pathId, out int fbW, out int fbH, out int fbFmt, out int fbMips, out byte[] fbBytes))
+                {
+                    width = fbW;
+                    height = fbH;
+                    formatName = ((TextureFormat)fbFmt).ToString();
+                    texFile.m_Width = fbW;
+                    texFile.m_Height = fbH;
+                    texFile.m_TextureFormat = fbFmt;
+                    texFile.m_MipCount = fbMips;
+                    rawTexData = fbBytes;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        if (texFile == null || rawTexData == null || width <= 0 || height <= 0)
             return false;
 
         try
         {
-            var texFile = TextureFile.ReadTextureFile(root);
-            width = texFile.m_Width;
-            height = texFile.m_Height;
-            formatName = ((TextureFormat)texFile.m_TextureFormat).ToString();
-
-            bool looksInvalid =
-                texFile.m_TextureFormat <= 0 ||
-                texFile.m_Width <= 0 ||
-                texFile.m_Height <= 0 ||
-                !Enum.IsDefined(typeof(TextureFormat), texFile.m_TextureFormat);
-
-            if (looksInvalid &&
-                TryReadUnity2022TextureFallback(doc, pathId, out int fbW, out int fbH, out int fbFmt, out int fbMips, out byte[] fbBytes))
+            using var ms = new MemoryStream();
+            if (texFile.DecodeTextureImage(rawTexData, ms, ImageExportType.Png, 100))
             {
-                width = fbW;
-                height = fbH;
-                formatName = ((TextureFormat)fbFmt).ToString();
-                texFile.m_Width = fbW;
-                texFile.m_Height = fbH;
-                texFile.m_TextureFormat = fbFmt;
-                texFile.m_MipCount = fbMips;
+                pngBytes = ms.ToArray();
+                return pngBytes.Length > 0;
+            }
+        }
+        catch
+        {
+            // Fall through
+        }
 
-                using var fbMs = new MemoryStream();
-                if (texFile.DecodeTextureImage(fbBytes, fbMs, ImageExportType.Png, 100))
+        return false;
+    }
+
+    /// <summary>
+    /// Fast direct BGRA32 decoder for OpenGL rendering. Returns rows in bottom-to-top order
+    /// (row 0 = bottom = V 0.0), matching TextureFile.DecodeTextureRaw(useBgra: true).
+    /// Releases _managerLock before pixel decompression and optional downsampling.
+    /// </summary>
+    public bool TryDecodeTextureBgra32(
+        OpenAssetsDocument doc,
+        long pathId,
+        int maxDimension,
+        out byte[] bgraBytes,
+        out int width,
+        out int height,
+        out string formatName)
+    {
+        bgraBytes = Array.Empty<byte>();
+        width = 0;
+        height = 0;
+        formatName = string.Empty;
+
+        TextureFile? texFile = null;
+        byte[]? rawTexData = null;
+
+        lock (_managerLock)
+        {
+            var root = GetAssetBaseField(doc, pathId);
+            if (root == null)
+                return false;
+
+            try
+            {
+                texFile = TextureFile.ReadTextureFile(root);
+                width = texFile.m_Width;
+                height = texFile.m_Height;
+                formatName = ((TextureFormat)texFile.m_TextureFormat).ToString();
+
+                bool looksInvalid =
+                    texFile.m_TextureFormat <= 0 ||
+                    texFile.m_Width <= 0 ||
+                    texFile.m_Height <= 0 ||
+                    !Enum.IsDefined(typeof(TextureFormat), texFile.m_TextureFormat);
+
+                if (!looksInvalid && width > 0 && height > 0)
                 {
-                    pngBytes = fbMs.ToArray();
-                    return pngBytes.Length > 0;
+                    byte[] data = texFile.FillPictureData(doc.Instance);
+                    if (data is { Length: > 0 })
+                        rawTexData = data;
+                }
+
+                if (rawTexData == null &&
+                    TryReadUnity2022TextureFallback(doc, pathId, out int fbW, out int fbH, out int fbFmt, out int fbMips, out byte[] fbBytes))
+                {
+                    width = fbW;
+                    height = fbH;
+                    formatName = ((TextureFormat)fbFmt).ToString();
+                    texFile.m_Width = fbW;
+                    texFile.m_Height = fbH;
+                    texFile.m_TextureFormat = fbFmt;
+                    texFile.m_MipCount = fbMips;
+                    rawTexData = fbBytes;
                 }
             }
-
-            if (width <= 0 || height <= 0)
+            catch
+            {
                 return false;
+            }
+        }
 
-            byte[] texData = texFile.FillPictureData(doc.Instance);
-            if (texData == null || texData.Length == 0)
-                return false;
+        if (texFile == null || rawTexData == null || width <= 0 || height <= 0)
+            return false;
 
+        try
+        {
+            byte[]? decoded = texFile.DecodeTextureRaw(rawTexData, useBgra: true);
+            int expected = width * height * 4;
+            if (decoded != null && decoded.Length >= expected)
+            {
+                if (maxDimension > 0 && (width > maxDimension || height > maxDimension))
+                {
+                    bgraBytes = DownsampleBgraBottomUp(decoded, width, height, maxDimension, out int dstW, out int dstH);
+                    width = dstW;
+                    height = dstH;
+                }
+                else
+                {
+                    bgraBytes = decoded.Length == expected ? decoded : decoded.AsSpan(0, expected).ToArray();
+                }
+                return true;
+            }
+
+            // Fallback for exotic formats where DecodeTextureImage works but DecodeTextureRaw returns null.
             using var ms = new MemoryStream();
-            if (!texFile.DecodeTextureImage(texData, ms, ImageExportType.Png, 100))
-                return false;
-
-            pngBytes = ms.ToArray();
-            return pngBytes.Length > 0;
+            if (texFile.DecodeTextureImage(rawTexData, ms, ImageExportType.Png, 100) && ms.Length > 0)
+            {
+                ms.Position = 0;
+                var img = ImageResult.FromStream(ms, ColorComponents.RedGreenBlueAlpha);
+                if (img.Width > 0 && img.Height > 0 && img.Data.Length >= img.Width * img.Height * 4)
+                {
+                    byte[] bottomUp = RgbaTopDownToBgraBottomUp(img.Data, img.Width, img.Height);
+                    if (maxDimension > 0 && (img.Width > maxDimension || img.Height > maxDimension))
+                    {
+                        bgraBytes = DownsampleBgraBottomUp(bottomUp, img.Width, img.Height, maxDimension, out int dstW, out int dstH);
+                        width = dstW;
+                        height = dstH;
+                    }
+                    else
+                    {
+                        bgraBytes = bottomUp;
+                        width = img.Width;
+                        height = img.Height;
+                    }
+                    return true;
+                }
+            }
         }
         catch
         {
             return false;
         }
+
+        return false;
+    }
+
+    public static byte[] RgbaTopDownToBgraBottomUp(byte[] rgba, int width, int height)
+    {
+        int rowBytes = width * 4;
+        var bgra = new byte[height * rowBytes];
+        for (int y = 0; y < height; y++)
+        {
+            int srcRow = (height - 1 - y) * rowBytes;
+            int dstRow = y * rowBytes;
+            for (int x = 0; x < width; x++)
+            {
+                int si = srcRow + x * 4;
+                int di = dstRow + x * 4;
+                bgra[di] = rgba[si + 2];     // B
+                bgra[di + 1] = rgba[si + 1]; // G
+                bgra[di + 2] = rgba[si];     // R
+                bgra[di + 3] = rgba[si + 3]; // A
+            }
+        }
+        return bgra;
+    }
+
+    private static byte[] DownsampleBgraBottomUp(byte[] src, int srcW, int srcH, int maxDim, out int dstW, out int dstH)
+    {
+        float scale = Math.Min((float)maxDim / srcW, (float)maxDim / srcH);
+        dstW = Math.Max(1, (int)MathF.Round(srcW * scale));
+        dstH = Math.Max(1, (int)MathF.Round(srcH * scale));
+        var dst = new byte[dstW * dstH * 4];
+
+        for (int y = 0; y < dstH; y++)
+        {
+            int y0 = y * srcH / dstH;
+            int y1 = Math.Max(y0 + 1, (y + 1) * srcH / dstH);
+            if (y1 > srcH) y1 = srcH;
+
+            for (int x = 0; x < dstW; x++)
+            {
+                int x0 = x * srcW / dstW;
+                int x1 = Math.Max(x0 + 1, (x + 1) * srcW / dstW);
+                if (x1 > srcW) x1 = srcW;
+
+                int sumB = 0, sumG = 0, sumR = 0, sumA = 0, count = 0;
+                for (int sy = y0; sy < y1; sy++)
+                {
+                    int rowOff = sy * srcW * 4;
+                    for (int sx = x0; sx < x1; sx++)
+                    {
+                        int si = rowOff + sx * 4;
+                        sumB += src[si];
+                        sumG += src[si + 1];
+                        sumR += src[si + 2];
+                        sumA += src[si + 3];
+                        count++;
+                    }
+                }
+
+                int di = (y * dstW + x) * 4;
+                dst[di] = (byte)(sumB / count);
+                dst[di + 1] = (byte)(sumG / count);
+                dst[di + 2] = (byte)(sumR / count);
+                dst[di + 3] = (byte)(sumA / count);
+            }
+        }
+        return dst;
     }
 
     private bool TryReadUnity2022TextureFallback(
@@ -1098,57 +1845,79 @@ public sealed class AssetsFileService : IDisposable
 
     public void SaveDocument(OpenAssetsDocument doc, string? targetPath = null, bool? createBackupOverride = null)
     {
-        if (doc.ContainerKind == UnityContainerKind.Unity3dBundle && doc.BundleInstance != null)
+        lock (_managerLock)
         {
-            SaveBundleDocument(doc, targetPath, createBackupOverride);
-            return;
-        }
-
-        string destination = string.IsNullOrWhiteSpace(targetPath)
-            ? doc.FilePath
-            : Path.GetFullPath(targetPath);
-
-        CreateBackupIfEnabled(destination, createBackupOverride);
-        FlushPendingAudioReplacements(doc, Path.GetDirectoryName(destination) ?? string.Empty);
-
-        string tempPath = destination + ".assetsalad.tmp";
-        try
-        {
-            using (var fs = File.Create(tempPath))
-            using (var writer = new AssetsFileWriter(fs))
+            if (doc.ContainerKind == UnityContainerKind.Unity3dBundle && doc.BundleInstance != null)
             {
-                doc.Instance.file.Write(writer, 0);
+                SaveBundleDocument(doc, targetPath, createBackupOverride);
+                return;
             }
 
-            bool overwritingSameFile = string.Equals(destination, doc.FilePath, StringComparison.OrdinalIgnoreCase);
-            if (overwritingSameFile)
+            string destination = string.IsNullOrWhiteSpace(targetPath)
+                ? doc.FilePath
+                : Path.GetFullPath(targetPath);
+
+            CreateBackupIfEnabled(destination, createBackupOverride);
+            FlushPendingAudioReplacements(doc, Path.GetDirectoryName(destination) ?? string.Empty);
+
+            string tempPath = destination + ".assetsalad.tmp";
+            bool unloaded = false;
+            try
             {
-                _manager.UnloadAssetsFile(doc.Instance);
+                using (var fs = File.Create(tempPath))
+                using (var writer = new AssetsFileWriter(fs))
+                {
+                    doc.Instance.file.Write(writer, 0);
+                }
+
+                bool overwritingSameFile = string.Equals(destination, doc.FilePath, StringComparison.OrdinalIgnoreCase);
+                if (overwritingSameFile)
+                {
+                    _manager.UnloadAssetsFile(doc.Instance);
+                    unloaded = true;
+                }
+
+                File.Move(tempPath, destination, overwrite: true);
+
+                if (!overwritingSameFile)
+                {
+                    _manager.UnloadAssetsFile(doc.Instance);
+                    unloaded = true;
+                }
+
+                var newInst = _manager.LoadAssetsFile(destination, loadDeps: false);
+                doc.FilePath = destination;
+                doc.Instance = newInst;
+                doc.ModifiedFields.Clear();
+                doc.PendingAudioReplacements.Clear();
+                doc.PendingVideoReplacements.Clear();
+                doc.ModifiedRawAssets.Clear();
+                doc.RemovedAssets.Clear();
+                doc.IsDirty = false;
+                PopulateDocumentMetadataAndEntries(doc);
             }
-
-            File.Move(tempPath, destination, overwrite: true);
-
-            if (!overwritingSameFile)
+            catch
             {
-                _manager.UnloadAssetsFile(doc.Instance);
+                // Keep the open tab alive if File.Move failed (e.g. file locked / Access Denied).
+                if (unloaded && File.Exists(doc.FilePath))
+                {
+                    try
+                    {
+                        doc.Instance = _manager.LoadAssetsFile(doc.FilePath, loadDeps: false);
+                    }
+                    catch
+                    {
+                        // Ignore recovery failure and rethrow original error
+                    }
+                }
+                throw;
             }
-
-            var newInst = _manager.LoadAssetsFile(destination, loadDeps: false);
-            doc.FilePath = destination;
-            doc.Instance = newInst;
-            doc.ModifiedFields.Clear();
-            doc.PendingAudioReplacements.Clear();
-            doc.PendingVideoReplacements.Clear();
-            doc.ModifiedRawAssets.Clear();
-            doc.RemovedAssets.Clear();
-            doc.IsDirty = false;
-            PopulateDocumentMetadataAndEntries(doc);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
+            finally
             {
-                try { File.Delete(tempPath); } catch { /* ignore cleanup failure */ }
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { /* ignore cleanup failure */ }
+                }
             }
         }
     }
@@ -1259,57 +2028,278 @@ public sealed class AssetsFileService : IDisposable
 
     public bool CloneAsset(OpenAssetsDocument doc, long sourcePathId, out long newPathId, out string? error)
     {
+        lock (_managerLock)
+        {
+            newPathId = 0;
+            error = null;
+
+            var srcInfo = doc.Instance.file.GetAssetInfo(sourcePathId);
+            if (srcInfo == null)
+            {
+                error = $"Source asset #{sourcePathId} not found.";
+                return false;
+            }
+
+            byte[] rawBytes = GetAssetRawBytes(doc, sourcePathId);
+            long maxId = doc.Instance.file.AssetInfos.Count > 0
+                ? doc.Instance.file.AssetInfos.Max(a => a.PathId)
+                : 0;
+            newPathId = maxId + 1;
+
+            var clonedInfo = new AssetFileInfo
+            {
+                PathId = newPathId,
+                TypeIdOrIndex = srcInfo.TypeIdOrIndex,
+                TypeId = srcInfo.TypeId,
+                ScriptTypeIndex = srcInfo.ScriptTypeIndex,
+                Stripped = srcInfo.Stripped
+            };
+            clonedInfo.SetNewData(rawBytes);
+
+            doc.Instance.file.Metadata.AssetInfos.Add(clonedInfo);
+            doc.Instance.file.GenerateQuickLookup();
+
+            string typeName = ResolveTypeName(doc.Instance.file, clonedInfo);
+            string srcName = doc.Entries.FirstOrDefault(e => e.PathId == sourcePathId)?.Name ?? typeName;
+            string clonedName = $"{srcName}_Clone";
+
+            doc.Entries.Add(new AssetEntry
+            {
+                PathId = newPathId,
+                TypeId = clonedInfo.TypeId,
+                ScriptIndex = clonedInfo.ScriptTypeIndex,
+                TypeName = typeName,
+                Name = clonedName,
+                OriginalName = clonedName,
+                ByteSize = (uint)rawBytes.Length,
+                OriginalByteSize = (uint)rawBytes.Length,
+                ByteOffset = 0,
+                HasTypeTree = doc.HasTypeTree || _manager.ClassDatabase != null,
+                IsModified = true
+            });
+
+            doc.ModifiedRawAssets.Add(newPathId);
+            doc.IsDirty = true;
+            return true;
+        }
+    }
+
+    public int EnsureExternalFileId(OpenAssetsDocument sourceDoc, OpenAssetsDocument targetDoc)
+    {
+        if (ReferenceEquals(sourceDoc, targetDoc))
+            return 0;
+
+        string srcKey = SceneViewerService.GetDocKey(sourceDoc);
+        string tgtKey = SceneViewerService.GetDocKey(targetDoc);
+        if (string.Equals(srcKey, tgtKey, StringComparison.OrdinalIgnoreCase))
+            return 0;
+
+        lock (_managerLock)
+        {
+            string targetFileName = targetDoc.BundleInstance != null && !string.IsNullOrEmpty(targetDoc.BundleEntryName)
+                ? Path.GetFileName(targetDoc.BundleEntryName)
+                : Path.GetFileName(targetDoc.FilePath);
+
+            var externals = sourceDoc.Instance.file.Metadata.Externals;
+            for (int i = 0; i < externals.Count; i++)
+            {
+                string existingName = Path.GetFileName(externals[i].PathName ?? string.Empty);
+                if (string.Equals(existingName, targetFileName, StringComparison.OrdinalIgnoreCase))
+                    return i + 1;
+            }
+
+            string pathName = targetFileName;
+            if (sourceDoc.BundleInstance != null && targetDoc.BundleInstance != null &&
+                ReferenceEquals(sourceDoc.BundleInstance, targetDoc.BundleInstance))
+            {
+                foreach (var ext in externals)
+                {
+                    string ep = ext.PathName ?? string.Empty;
+                    if (ep.StartsWith("archive:/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int lastSlash = ep.LastIndexOf('/');
+                        if (lastSlash >= 0)
+                        {
+                            pathName = ep[..(lastSlash + 1)] + targetFileName;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            externals.Add(new AssetsFileExternal
+            {
+                VirtualAssetPathName = string.Empty,
+                Guid = new GUID128(),
+                Type = AssetsFileExternalType.Normal,
+                PathName = pathName,
+                OriginalPathName = pathName
+            });
+            sourceDoc.IsDirty = true;
+            return externals.Count;
+        }
+    }
+
+    public bool TryCreateAsset(
+        OpenAssetsDocument doc,
+        int classId,
+        string? initialName,
+        Action<AssetTypeValueField>? configure,
+        out long newPathId,
+        out AssetTypeValueField? createdField,
+        out string? error)
+    {
         newPathId = 0;
+        createdField = null;
         error = null;
 
-        var srcInfo = doc.Instance.file.GetAssetInfo(sourcePathId);
-        if (srcInfo == null)
+        lock (_managerLock)
         {
-            error = $"Source asset #{sourcePathId} not found.";
-            return false;
+            try
+            {
+                if (_manager.ClassPackage != null && !string.IsNullOrEmpty(doc.UnityVersion) &&
+                    (_manager.ClassDatabase == null || !string.Equals(_loadedClassDbVersion, doc.UnityVersion, StringComparison.OrdinalIgnoreCase)))
+                {
+                    TryLoadClassDbForVersion(doc.UnityVersion);
+                }
+
+                var file = doc.Instance.file;
+                bool hasTypeTree = file.Metadata.FindTypeTreeTypeByID(classId) != null;
+                if (!hasTypeTree && _manager.ClassDatabase == null)
+                {
+                    error = "ClassDatabase (.tpk) is not loaded for this Unity version.";
+                    return false;
+                }
+
+                long maxId = 0;
+                foreach (var a in file.AssetInfos)
+                {
+                    if (a.PathId > maxId)
+                        maxId = a.PathId;
+                }
+                foreach (var e in doc.Entries)
+                {
+                    if (e.PathId > maxId)
+                        maxId = e.PathId;
+                }
+                newPathId = maxId + 1;
+
+                // AssetFileInfo.Create must run BEFORE CreateValueBaseField so TypeTreeEnabled files
+                // get the new TypeTreeType appended before template lookup runs.
+                var info = AssetFileInfo.Create(file, newPathId, classId, _manager.ClassDatabase, false);
+                if (info == null)
+                {
+                    error = $"Failed to create AssetFileInfo for ClassID {classId}.";
+                    return false;
+                }
+
+                createdField = _manager.CreateValueBaseField(doc.Instance, classId);
+                if (createdField == null || createdField.IsDummy)
+                {
+                    var tpl = _manager.GetTemplateBaseField(doc.Instance, info);
+                    if (tpl != null)
+                        createdField = ValueBuilder.DefaultValueFieldFromTemplate(tpl);
+                }
+
+                if (createdField == null || createdField.IsDummy)
+                {
+                    error = $"Failed to construct template value field for ClassID {classId}.";
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(initialName) && !createdField["m_Name"].IsDummy)
+                    createdField["m_Name"].AsString = initialName;
+
+                configure?.Invoke(createdField);
+
+                byte[] bytes = createdField.WriteToByteArray();
+                info.SetNewData(bytes);
+
+                file.Metadata.AssetInfos.Add(info);
+                file.GenerateQuickLookup();
+
+                string typeName = ResolveTypeName(file, info);
+                string displayName = !createdField["m_Name"].IsDummy && !string.IsNullOrWhiteSpace(createdField["m_Name"].AsString)
+                    ? createdField["m_Name"].AsString!
+                    : $"<{typeName} #{newPathId}>";
+
+                doc.Entries.Add(new AssetEntry
+                {
+                    PathId = newPathId,
+                    TypeId = info.TypeId,
+                    ScriptIndex = info.ScriptTypeIndex,
+                    TypeName = typeName,
+                    Name = displayName,
+                    OriginalName = displayName,
+                    ByteSize = (uint)bytes.Length,
+                    OriginalByteSize = 0,
+                    ByteOffset = 0,
+                    HasTypeTree = true,
+                    IsModified = true
+                });
+
+                doc.ModifiedFields[newPathId] = createdField;
+                doc.IsDirty = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                newPathId = 0;
+                createdField = null;
+                error = ex.Message;
+                return false;
+            }
         }
+    }
 
-        byte[] rawBytes = GetAssetRawBytes(doc, sourcePathId);
-        long maxId = doc.Instance.file.AssetInfos.Count > 0
-            ? doc.Instance.file.AssetInfos.Max(a => a.PathId)
-            : 0;
-        newPathId = maxId + 1;
-
-        var clonedInfo = new AssetFileInfo
+    public IReadOnlyList<OpenAssetsDocument> GetAllLoadedDocuments()
+    {
+        lock (_managerLock)
         {
-            PathId = newPathId,
-            TypeIdOrIndex = srcInfo.TypeIdOrIndex,
-            TypeId = srcInfo.TypeId,
-            ScriptTypeIndex = srcInfo.ScriptTypeIndex,
-            Stripped = srcInfo.Stripped
-        };
-        clonedInfo.SetNewData(rawBytes);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<OpenAssetsDocument>();
+            foreach (var d in _openDocs.Values)
+            {
+                if (IsDocumentReadable(d) && seen.Add(SceneViewerService.GetDocKey(d)))
+                    list.Add(d);
+            }
+            foreach (var d in _externalDocs.Values)
+            {
+                if (IsDocumentReadable(d) && seen.Add(SceneViewerService.GetDocKey(d)))
+                    list.Add(d);
+            }
+            return list;
+        }
+    }
 
-        doc.Instance.file.Metadata.AssetInfos.Add(clonedInfo);
-        doc.Instance.file.GenerateQuickLookup();
-
-        string typeName = ResolveTypeName(doc.Instance.file, clonedInfo);
-        string srcName = doc.Entries.FirstOrDefault(e => e.PathId == sourcePathId)?.Name ?? typeName;
-        string clonedName = $"{srcName}_Clone";
-
-        doc.Entries.Add(new AssetEntry
+    public IReadOnlyList<OpenAssetsDocument> GetDirtyDocuments()
+    {
+        lock (_managerLock)
         {
-            PathId = newPathId,
-            TypeId = clonedInfo.TypeId,
-            ScriptIndex = clonedInfo.ScriptTypeIndex,
-            TypeName = typeName,
-            Name = clonedName,
-            OriginalName = clonedName,
-            ByteSize = (uint)rawBytes.Length,
-            OriginalByteSize = (uint)rawBytes.Length,
-            ByteOffset = 0,
-            HasTypeTree = doc.HasTypeTree || _manager.ClassDatabase != null,
-            IsModified = true
-        });
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<OpenAssetsDocument>();
+            foreach (var d in _openDocs.Values)
+            {
+                if (d.IsDirty && IsDocumentReadable(d) && seen.Add(SceneViewerService.GetDocKey(d)))
+                    list.Add(d);
+            }
+            foreach (var d in _externalDocs.Values)
+            {
+                if (d.IsDirty && IsDocumentReadable(d) && seen.Add(SceneViewerService.GetDocKey(d)))
+                    list.Add(d);
+            }
+            return list;
+        }
+    }
 
-        doc.ModifiedRawAssets.Add(newPathId);
-        doc.IsDirty = true;
-        return true;
+    public void PreloadReferencedExternals(OpenAssetsDocument doc)
+    {
+        int count;
+        lock (_managerLock)
+            count = doc.Instance.file.Metadata.Externals.Count;
+
+        for (int i = 1; i <= count; i++)
+            TryResolveExternalDocument(doc, i, out _);
     }
 
     public bool TryDecodeAudioWav(OpenAssetsDocument doc, long pathId, out byte[] wavBytes, out string? error)
@@ -1804,12 +2794,16 @@ public sealed class AssetsFileService : IDisposable
 
     public void Dispose()
     {
-        _manager.MonoTempGenerator?.Dispose();
-        _manager.MonoTempGenerator = null;
-        _openDocs.Clear();
-        _externalDocs.Clear();
-        _loadedClassDbVersion = null;
-        _manager.UnloadAll(unloadClassData: true);
+        lock (_managerLock)
+        {
+            _manager.MonoTempGenerator?.Dispose();
+            _manager.MonoTempGenerator = null;
+            _openDocs.Clear();
+            _externalDocs.Clear();
+            _rootDocs.Clear();
+            _loadedClassDbVersion = null;
+            _manager.UnloadAll(unloadClassData: true);
+        }
     }
 }
 

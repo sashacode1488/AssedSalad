@@ -10,13 +10,16 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <ApplicationIcon>Resources\AssetSalad.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\AssetSalad.ico" />
     <EmbeddedResource Include="Resources\AssetSalad.png" />
+    <None Update="Localization\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="Resources\classdata.tpk">
       <Link>classdata.tpk</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

@@ -32,9 +32,60 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => HandleUnhandledException(e.Exception, isFatal: false);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex)
+                LogCrash(ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogCrash(e.Exception);
+            e.SetObserved();
+        };
+
         ThemeManager.InitializeStartupColorMode();
         Application.Run(new MainForm(args));
         return 0;
+    }
+
+    private static readonly string CrashLogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "AssetSalad",
+        "crash.log");
+
+    private static void HandleUnhandledException(Exception ex, bool isFatal)
+    {
+        LogCrash(ex);
+        try
+        {
+            Localization.ShowMessageBox(
+                $"An unexpected error occurred:\n{ex.Message}\n\nDetails were logged to:\n{CrashLogPath}",
+                isFatal ? "AssetSalad Fatal Error" : "AssetSalad Error",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+        catch
+        {
+            // Ignore UI errors while displaying error dialog
+        }
+    }
+
+    private static void LogCrash(Exception ex)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(CrashLogPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}\n\n";
+            File.AppendAllText(CrashLogPath, entry);
+        }
+        catch
+        {
+            // Ignore logging errors
+        }
     }
 
     private static int RunBatchExportCli(string inputPath, string outputDir)

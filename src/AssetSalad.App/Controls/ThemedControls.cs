@@ -101,17 +101,33 @@ internal sealed class ThemedTabControl : TabControl
                     g.DrawLine(borderPen, fillRect.Left, fillRect.Top, fillRect.Right - 1, fillRect.Top);
             }
 
-            if (selected)
+            bool isDirty = TabPages[i].Tag is DocumentWorkspaceControl { Document.IsDirty: true };
+            if (isDirty)
+            {
+                using var dirtyBrush = new SolidBrush(p.NoticeText);
+                e.Graphics.FillRectangle(dirtyBrush, fillRect.Left, fillRect.Top, fillRect.Width, selected ? 3 : 2);
+                int dotSize = 6;
+                int dotX = fillRect.Left + 6;
+                int dotY = fillRect.Top + (fillRect.Height - dotSize) / 2;
+                var prevSmooth = g.SmoothingMode;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                e.Graphics.FillEllipse(dirtyBrush, dotX, dotY, dotSize, dotSize);
+                g.SmoothingMode = prevSmooth;
+            }
+            else if (selected)
             {
                 using var accentBrush = new SolidBrush(p.Accent);
-                g.FillRectangle(accentBrush, fillRect.Left, fillRect.Top, fillRect.Width, 2);
+                e.Graphics.FillRectangle(accentBrush, fillRect.Left, fillRect.Top, fillRect.Width, 2);
             }
 
+            var textBounds = isDirty
+                ? new Rectangle(fillRect.Left + 10, fillRect.Top, Math.Max(0, fillRect.Width - 10), fillRect.Height)
+                : fillRect;
             var textFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             var font = selected ? new Font(Font, FontStyle.Bold) : Font;
             try
             {
-                TextRenderer.DrawText(g, TabPages[i].Text, font, fillRect, tabFg, textFlags);
+                TextRenderer.DrawText(g, TabPages[i].Text, font, textBounds, tabFg, textFlags);
             }
             finally
             {

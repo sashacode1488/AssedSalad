@@ -44,152 +44,8 @@ public static class MeshImportService
             if (!TryParseObj(objPath, out var positions, out var normals, out var uvs, out var indices, out error))
                 return false;
 
-            int vertCount = positions.Count;
-            bool use32Bit = vertCount > 65535;
-            const int stride = 32; // Position (12) + Normal (12) + UV0 (8)
-
-            // Build interleaved vertex buffer (Stream 0)
-            byte[] vData = new byte[vertCount * stride];
-            var min = new Vector3(float.MaxValue);
-            var max = new Vector3(float.MinValue);
-
-            for (int i = 0; i < vertCount; i++)
-            {
-                int off = i * stride;
-                var p = positions[i];
-                var n = normals[i];
-                var uv = uvs[i];
-
-                min = Vector3.Min(min, p);
-                max = Vector3.Max(max, p);
-
-                WriteFloat(vData, off + 0, p.X);
-                WriteFloat(vData, off + 4, p.Y);
-                WriteFloat(vData, off + 8, p.Z);
-
-                WriteFloat(vData, off + 12, n.X);
-                WriteFloat(vData, off + 16, n.Y);
-                WriteFloat(vData, off + 20, n.Z);
-
-                WriteFloat(vData, off + 24, uv.X);
-                WriteFloat(vData, off + 28, uv.Y);
-            }
-
-            // Build index buffer
-            int indexSize = use32Bit ? 4 : 2;
-            byte[] indexBytes = new byte[indices.Count * indexSize];
-            for (int i = 0; i < indices.Count; i++)
-            {
-                int off = i * indexSize;
-                if (use32Bit)
-                    BitConverter.TryWriteBytes(indexBytes.AsSpan(off, 4), (uint)indices[i]);
-                else
-                    BitConverter.TryWriteBytes(indexBytes.AsSpan(off, 2), (ushort)indices[i]);
-            }
-
-            // Update m_VertexData
-            vertexData["m_VertexCount"].AsInt = vertCount;
-            var dataSizeField = vertexData["m_DataSize"];
-            if (!dataSizeField.IsDummy)
-                dataSizeField.AsByteArray = vData;
-            else
-            {
-                error = "Unsupported m_VertexData layout (missing m_DataSize).";
+            if (!TryWriteGeometryToMeshField(root, null, positions, normals, uvs, indices, out error))
                 return false;
-            }
-
-            // Update m_Channels (reset all, configure Pos=0, Normal=1, UV0=4 or 3)
-            var channelsArr = vertexData["m_Channels"]["Array"];
-            if (!channelsArr.IsDummy && channelsArr.Children != null)
-            {
-                int uvSlot = channelsArr.Children.Count > 4 ? 4 : (channelsArr.Children.Count > 3 ? 3 : -1);
-                for (int c = 0; c < channelsArr.Children.Count; c++)
-                {
-                    var ch = channelsArr.Children[c];
-                    ch["stream"].AsByte = 0;
-                    ch["offset"].AsByte = 0;
-                    ch["format"].AsByte = 0;
-                    ch["dimension"].AsByte = 0;
-                }
-
-                if (channelsArr.Children.Count > 0)
-                {
-                    var posCh = channelsArr.Children[0];
-                    posCh["stream"].AsByte = 0;
-                    posCh["offset"].AsByte = 0;
-                    posCh["format"].AsByte = 0;
-                    posCh["dimension"].AsByte = 3;
-                }
-                if (channelsArr.Children.Count > 1)
-                {
-                    var nrmCh = channelsArr.Children[1];
-                    nrmCh["stream"].AsByte = 0;
-                    nrmCh["offset"].AsByte = 12;
-                    nrmCh["format"].AsByte = 0;
-                    nrmCh["dimension"].AsByte = 3;
-                }
-                if (uvSlot >= 0)
-                {
-                    var uvCh = channelsArr.Children[uvSlot];
-                    uvCh["stream"].AsByte = 0;
-                    uvCh["offset"].AsByte = 24;
-                    uvCh["format"].AsByte = 0;
-                    uvCh["dimension"].AsByte = 2;
-                }
-            }
-
-            // Update m_IndexFormat & m_IndexBuffer
-            if (!root["m_IndexFormat"].IsDummy)
-                root["m_IndexFormat"].AsInt = use32Bit ? 1 : 0;
-
-            var indexBufField = root["m_IndexBuffer"]["Array"];
-            if (indexBufField.IsDummy)
-            {
-                error = "Mesh has no m_IndexBuffer.";
-                return false;
-            }
-            indexBufField.AsByteArray = indexBytes;
-
-            // Update m_SubMeshes to a single submesh covering all indices
-            var center = (min + max) * 0.5f;
-            var extent = (max - min) * 0.5f;
-            var subMeshesArr = root["m_SubMeshes"]["Array"];
-            if (!subMeshesArr.IsDummy && subMeshesArr.Children != null)
-            {
-                if (subMeshesArr.Children.Count == 0)
-                {
-                    var newSm = ValueBuilder.DefaultValueFieldFromArrayTemplate(subMeshesArr);
-                    if (newSm != null)
-                        subMeshesArr.Children.Add(newSm);
-                }
-                if (subMeshesArr.Children.Count > 0)
-                {
-                    var sm = subMeshesArr.Children[0];
-                    while (subMeshesArr.Children.Count > 1)
-                        subMeshesArr.Children.RemoveAt(subMeshesArr.Children.Count - 1);
-                    if (subMeshesArr.Value != null)
-                        subMeshesArr.Value.AsArray = new AssetTypeArrayInfo { size = subMeshesArr.Children.Count };
-
-                    if (!sm["firstByte"].IsDummy) sm["firstByte"].AsUInt = 0;
-                    if (!sm["indexCount"].IsDummy) sm["indexCount"].AsUInt = (uint)indices.Count;
-                    if (!sm["topology"].IsDummy) sm["topology"].AsInt = 0;
-                    if (!sm["baseVertex"].IsDummy) sm["baseVertex"].AsUInt = 0;
-                    if (!sm["firstVertex"].IsDummy) sm["firstVertex"].AsUInt = 0;
-                    if (!sm["vertexCount"].IsDummy) sm["vertexCount"].AsUInt = (uint)vertCount;
-                    WriteAABB(sm["localAABB"], center, extent);
-                }
-            }
-
-            WriteAABB(root["m_LocalAABB"], center, extent);
-
-            // Clear m_StreamData so Unity uses the embedded vertex buffer
-            var streamData = root["m_StreamData"];
-            if (!streamData.IsDummy)
-            {
-                if (!streamData["offset"].IsDummy) streamData["offset"].AsULong = 0;
-                if (!streamData["size"].IsDummy) streamData["size"].AsUInt = 0;
-                if (!streamData["path"].IsDummy) streamData["path"].AsString = string.Empty;
-            }
 
             service.CommitBaseField(doc, pathId, root);
             return true;
@@ -198,6 +54,356 @@ public static class MeshImportService
         {
             error = ex.Message;
             return false;
+        }
+    }
+
+    public static void BuildUnitCubeGeometry(
+        out List<Vector3> positions,
+        out List<Vector3> normals,
+        out List<Vector2> uvs,
+        out List<int> indices)
+    {
+        positions = new List<Vector3>(24);
+        normals = new List<Vector3>(24);
+        uvs = new List<Vector2>(24);
+        indices = new List<int>(36);
+
+        // 6 faces in Unity left-handed space: (Normal, Up)
+        (Vector3 N, Vector3 U)[] faces =
+        {
+            (new Vector3(0f, 0f, -1f), new Vector3(0f, 1f, 0f)),  // Front (-Z)
+            (new Vector3(0f, 0f,  1f), new Vector3(0f, 1f, 0f)),  // Back (+Z)
+            (new Vector3( 1f, 0f, 0f), new Vector3(0f, 1f, 0f)),  // Right (+X)
+            (new Vector3(-1f, 0f, 0f), new Vector3(0f, 1f, 0f)),  // Left (-X)
+            (new Vector3(0f,  1f, 0f), new Vector3(0f, 0f,  1f)), // Top (+Y)
+            (new Vector3(0f, -1f, 0f), new Vector3(0f, 0f, -1f))  // Bottom (-Y)
+        };
+
+        foreach (var (n, u) in faces)
+        {
+            Vector3 r = Vector3.Cross(n, u);
+            Vector3 c = 0.5f * n;
+            int b = positions.Count;
+
+            positions.Add(c - 0.5f * r - 0.5f * u);
+            positions.Add(c + 0.5f * r - 0.5f * u);
+            positions.Add(c + 0.5f * r + 0.5f * u);
+            positions.Add(c - 0.5f * r + 0.5f * u);
+
+            for (int k = 0; k < 4; k++)
+                normals.Add(n);
+
+            uvs.Add(new Vector2(0f, 0f));
+            uvs.Add(new Vector2(1f, 0f));
+            uvs.Add(new Vector2(1f, 1f));
+            uvs.Add(new Vector2(0f, 1f));
+
+            // Unity LH clockwise winding matching outer normal N
+            indices.Add(b + 0);
+            indices.Add(b + 3);
+            indices.Add(b + 2);
+            indices.Add(b + 0);
+            indices.Add(b + 2);
+            indices.Add(b + 1);
+        }
+    }
+
+    public static bool TryGetOrCreateUnitCubeMesh(
+        AssetsFileService service,
+        OpenAssetsDocument targetDoc,
+        out long meshPathId,
+        out string? error)
+    {
+        meshPathId = 0;
+        error = null;
+
+        foreach (var entry in targetDoc.Entries)
+        {
+            if (entry.IsRemoved ||
+                !string.Equals(entry.TypeName, "Mesh", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(entry.Name, "Cube", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var existingField = service.GetAssetBaseField(targetDoc, entry.PathId);
+            if (existingField != null &&
+                MeshExportService.TryExtractPreviewData(targetDoc, existingField, out var preview, out _) &&
+                preview != null &&
+                preview.Vertices.Length == 24 &&
+                preview.TriangleIndices.Length == 36)
+            {
+                meshPathId = entry.PathId;
+                return true;
+            }
+        }
+
+        BuildUnitCubeGeometry(out var positions, out var normals, out var uvs, out var indices);
+        string? writeError = null;
+        bool created = service.TryCreateAsset(
+            targetDoc,
+            (int)AssetClassID.Mesh,
+            "Cube",
+            field => TryWriteGeometryToMeshField(field, "Cube", positions, normals, uvs, indices, out writeError),
+            out meshPathId,
+            out _,
+            out error);
+
+        if (!created)
+            return false;
+
+        if (!string.IsNullOrEmpty(writeError))
+        {
+            service.MarkAssetRemoved(targetDoc, meshPathId);
+            meshPathId = 0;
+            error = writeError;
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool TryWriteGeometryToMeshField(
+        AssetTypeValueField root,
+        string? meshName,
+        IReadOnlyList<Vector3> unityPositions,
+        IReadOnlyList<Vector3> unityNormals,
+        IReadOnlyList<Vector2> uvs,
+        IReadOnlyList<int> unityIndices,
+        out string? error)
+    {
+        error = null;
+        if (unityPositions.Count == 0 || unityIndices.Count < 3)
+        {
+            error = "Mesh geometry is empty.";
+            return false;
+        }
+
+        var vertexData = root["m_VertexData"];
+        if (vertexData.IsDummy)
+        {
+            error = "Mesh has no m_VertexData field.";
+            return false;
+        }
+
+        if (meshName != null && !root["m_Name"].IsDummy)
+            root["m_Name"].AsString = meshName;
+        if (!root["m_IsReadable"].IsDummy)
+            root["m_IsReadable"].AsBool = true;
+        if (!root["m_MeshCompression"].IsDummy && root["m_MeshCompression"].Value != null)
+            root["m_MeshCompression"].AsByte = 0;
+
+        int vertCount = unityPositions.Count;
+        bool use32Bit = vertCount > 65535;
+        const int stride = 32; // Position (12) + Normal (12) + UV0 (8)
+
+        byte[] vData = new byte[vertCount * stride];
+        var min = new Vector3(float.MaxValue);
+        var max = new Vector3(float.MinValue);
+
+        for (int i = 0; i < vertCount; i++)
+        {
+            int off = i * stride;
+            var p = unityPositions[i];
+            var n = i < unityNormals.Count ? unityNormals[i] : Vector3.UnitY;
+            var uv = i < uvs.Count ? uvs[i] : Vector2.Zero;
+
+            min = Vector3.Min(min, p);
+            max = Vector3.Max(max, p);
+
+            WriteFloat(vData, off + 0, p.X);
+            WriteFloat(vData, off + 4, p.Y);
+            WriteFloat(vData, off + 8, p.Z);
+
+            WriteFloat(vData, off + 12, n.X);
+            WriteFloat(vData, off + 16, n.Y);
+            WriteFloat(vData, off + 20, n.Z);
+
+            WriteFloat(vData, off + 24, uv.X);
+            WriteFloat(vData, off + 28, uv.Y);
+        }
+
+        int indexSize = use32Bit ? 4 : 2;
+        byte[] indexBytes = new byte[unityIndices.Count * indexSize];
+        for (int i = 0; i < unityIndices.Count; i++)
+        {
+            int off = i * indexSize;
+            if (use32Bit)
+                BitConverter.TryWriteBytes(indexBytes.AsSpan(off, 4), (uint)unityIndices[i]);
+            else
+                BitConverter.TryWriteBytes(indexBytes.AsSpan(off, 2), (ushort)unityIndices[i]);
+        }
+
+        vertexData["m_VertexCount"].AsInt = vertCount;
+        var dataSizeField = vertexData["m_DataSize"];
+        if (!dataSizeField.IsDummy)
+            WriteByteArrayField(dataSizeField, vData);
+        else
+        {
+            error = "Unsupported m_VertexData layout (missing m_DataSize).";
+            return false;
+        }
+
+        var channelsParent = vertexData["m_Channels"];
+        var channelsArr = channelsParent.IsDummy ? AssetTypeValueField.DUMMY_FIELD : channelsParent["Array"];
+        bool hasCurrentChannels = !vertexData["m_CurrentChannels"].IsDummy;
+
+        if (!channelsArr.IsDummy && channelsArr.Children != null)
+        {
+            if (channelsArr.Children.Count == 0)
+            {
+                int targetCount = hasCurrentChannels ? 8 : 14;
+                for (int c = 0; c < targetCount; c++)
+                {
+                    var chNew = ValueBuilder.DefaultValueFieldFromArrayTemplate(channelsArr);
+                    if (chNew != null)
+                        channelsArr.Children.Add(chNew);
+                }
+                if (channelsArr.Value != null)
+                    channelsArr.Value.AsArray = new AssetTypeArrayInfo { size = channelsArr.Children.Count };
+            }
+
+            int uvSlot = channelsArr.Children.Count >= 14 ? 4 : (channelsArr.Children.Count > 3 ? 3 : -1);
+            for (int c = 0; c < channelsArr.Children.Count; c++)
+            {
+                var ch = channelsArr.Children[c];
+                ch["stream"].AsByte = 0;
+                ch["offset"].AsByte = 0;
+                ch["format"].AsByte = 0;
+                ch["dimension"].AsByte = 0;
+            }
+
+            if (channelsArr.Children.Count > 0)
+            {
+                var posCh = channelsArr.Children[0];
+                posCh["stream"].AsByte = 0;
+                posCh["offset"].AsByte = 0;
+                posCh["format"].AsByte = 0;
+                posCh["dimension"].AsByte = 3;
+            }
+            if (channelsArr.Children.Count > 1)
+            {
+                var nrmCh = channelsArr.Children[1];
+                nrmCh["stream"].AsByte = 0;
+                nrmCh["offset"].AsByte = 12;
+                nrmCh["format"].AsByte = 0;
+                nrmCh["dimension"].AsByte = 3;
+            }
+            if (uvSlot >= 0)
+            {
+                var uvCh = channelsArr.Children[uvSlot];
+                uvCh["stream"].AsByte = 0;
+                uvCh["offset"].AsByte = 24;
+                uvCh["format"].AsByte = 0;
+                uvCh["dimension"].AsByte = 2;
+            }
+        }
+        else if (!vertexData["m_Streams[0]"].IsDummy)
+        {
+            // Legacy Unity 3.5 / 4.x VertexData streams
+            var s0 = vertexData["m_Streams[0]"];
+            if (!s0["channelMask"].IsDummy) s0["channelMask"].AsUInt = (1u << 0) | (1u << 1) | (1u << 3);
+            if (!s0["offset"].IsDummy) s0["offset"].AsUInt = 0;
+            if (!s0["stride"].IsDummy) s0["stride"].AsUInt = stride;
+            if (!s0["align"].IsDummy) s0["align"].AsUInt = 0;
+            if (!s0["dividerOp"].IsDummy) s0["dividerOp"].AsByte = 0;
+            if (!s0["frequency"].IsDummy) s0["frequency"].AsUShort = 0;
+            for (int si = 1; si <= 3; si++)
+            {
+                var s = vertexData[$"m_Streams[{si}]"];
+                if (s.IsDummy) continue;
+                if (!s["channelMask"].IsDummy) s["channelMask"].AsUInt = 0;
+                if (!s["offset"].IsDummy) s["offset"].AsUInt = 0;
+                if (!s["stride"].IsDummy) s["stride"].AsUInt = 0;
+            }
+        }
+
+        if (hasCurrentChannels && vertexData["m_CurrentChannels"].Value != null)
+        {
+            uint mask = (1u << 0) | (1u << 1) | (1u << 3);
+            if (vertexData["m_CurrentChannels"].Value.ValueType == AssetValueType.Int32)
+                vertexData["m_CurrentChannels"].AsInt = (int)mask;
+            else
+                vertexData["m_CurrentChannels"].AsUInt = mask;
+        }
+
+        if (!root["m_IndexFormat"].IsDummy)
+            root["m_IndexFormat"].AsInt = use32Bit ? 1 : 0;
+
+        var indexBufField = root["m_IndexBuffer"]["Array"];
+        if (indexBufField.IsDummy)
+        {
+            error = "Mesh has no m_IndexBuffer.";
+            return false;
+        }
+        WriteByteArrayField(indexBufField, indexBytes);
+
+        var center = (min + max) * 0.5f;
+        var extent = (max - min) * 0.5f;
+        var subMeshesArr = root["m_SubMeshes"]["Array"];
+        if (!subMeshesArr.IsDummy && subMeshesArr.Children != null)
+        {
+            if (subMeshesArr.Children.Count == 0)
+            {
+                var newSm = ValueBuilder.DefaultValueFieldFromArrayTemplate(subMeshesArr);
+                if (newSm != null)
+                    subMeshesArr.Children.Add(newSm);
+            }
+            if (subMeshesArr.Children.Count > 0)
+            {
+                var sm = subMeshesArr.Children[0];
+                while (subMeshesArr.Children.Count > 1)
+                    subMeshesArr.Children.RemoveAt(subMeshesArr.Children.Count - 1);
+                if (subMeshesArr.Value != null)
+                    subMeshesArr.Value.AsArray = new AssetTypeArrayInfo { size = subMeshesArr.Children.Count };
+
+                if (!sm["firstByte"].IsDummy) sm["firstByte"].AsUInt = 0;
+                if (!sm["indexCount"].IsDummy) sm["indexCount"].AsUInt = (uint)unityIndices.Count;
+                if (!sm["topology"].IsDummy) sm["topology"].AsInt = 0;
+                if (!sm["baseVertex"].IsDummy) sm["baseVertex"].AsUInt = 0;
+                if (!sm["firstVertex"].IsDummy) sm["firstVertex"].AsUInt = 0;
+                if (!sm["vertexCount"].IsDummy) sm["vertexCount"].AsUInt = (uint)vertCount;
+                WriteAABB(sm["localAABB"], center, extent);
+            }
+        }
+
+        WriteAABB(root["m_LocalAABB"], center, extent);
+
+        var streamData = root["m_StreamData"];
+        if (!streamData.IsDummy)
+        {
+            if (!streamData["offset"].IsDummy) streamData["offset"].AsULong = 0;
+            if (!streamData["size"].IsDummy) streamData["size"].AsUInt = 0;
+            if (!streamData["path"].IsDummy) streamData["path"].AsString = string.Empty;
+        }
+
+        return true;
+    }
+
+    private static void WriteByteArrayField(AssetTypeValueField field, byte[] bytes)
+    {
+        var vt = field.Value?.ValueType ?? AssetValueType.None;
+        if (vt == AssetValueType.Array && field.TemplateField?.Children != null && field.TemplateField.Children.Count >= 2)
+        {
+            var elemTpl = field.TemplateField.Children[1];
+            var children = new List<AssetTypeValueField>(bytes.Length);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                children.Add(new AssetTypeValueField
+                {
+                    TemplateField = elemTpl,
+                    Value = elemTpl.ValueType == AssetValueType.Int8
+                        ? new AssetTypeValue(unchecked((sbyte)bytes[i]))
+                        : new AssetTypeValue(bytes[i]),
+                    Children = new List<AssetTypeValueField>()
+                });
+            }
+            field.Children = children;
+            field.Value!.AsArray = new AssetTypeArrayInfo { size = bytes.Length };
+        }
+        else
+        {
+            field.AsByteArray = bytes;
         }
     }
 

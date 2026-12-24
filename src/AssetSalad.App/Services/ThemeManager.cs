@@ -145,6 +145,7 @@ public static class ThemeManager
         }
 
         ApplyToControlRecursive(root, palette);
+        Localization.ApplyToControlTree(root);
     }
 
     public static void StyleToggleButton(CheckBox cb)
@@ -411,7 +412,8 @@ public static class ThemeManager
 
         foreach (ToolStripItem item in ts.Items)
         {
-            item.ForeColor = item.Enabled ? p.Text : p.DisabledText;
+            if (!string.Equals(item.Tag as string, "CustomColor", StringComparison.Ordinal))
+                item.ForeColor = item.Enabled ? p.Text : p.DisabledText;
             if (item is ToolStripDropDownItem ddItem && ddItem.HasDropDownItems)
                 ApplyToolStripTheme(ddItem.DropDown, p);
         }
@@ -582,7 +584,12 @@ internal sealed class ThemedToolStripRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
-        e.TextColor = e.Item.Enabled ? _p.Text : _p.DisabledText;
+        if (e.Item.Enabled && string.Equals(e.Item.Tag as string, "CustomColor", StringComparison.Ordinal))
+            e.TextColor = e.Item.ForeColor;
+        else if (e.Item.Enabled && string.Equals(e.Item.Tag as string, "SavePending", StringComparison.Ordinal))
+            e.TextColor = _p.AccentText;
+        else
+            e.TextColor = e.Item.Enabled ? _p.Text : _p.DisabledText;
         base.OnRenderItemText(e);
     }
 
@@ -645,10 +652,25 @@ internal sealed class ThemedToolStripRenderer : ToolStripProfessionalRenderer
     protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
     {
         var rect = new Rectangle(1, 1, e.Item.Width - 3, e.Item.Height - 3);
-        if (e.Item.Pressed)
+        if (e.Item.Enabled && string.Equals(e.Item.Tag as string, "SavePending", StringComparison.Ordinal))
+        {
+            Color fill = e.Item.Pressed || e.Item.Selected ? _p.AccentHover : _p.Accent;
+            using var brush = new SolidBrush(fill);
+            using var pen = new Pen(_p.Accent);
+            e.Graphics.FillRectangle(brush, rect);
+            e.Graphics.DrawRectangle(pen, rect);
+        }
+        else if (e.Item.Pressed)
         {
             using var brush = new SolidBrush(_p.ButtonPressed);
             using var pen = new Pen(_p.ControlBorder);
+            e.Graphics.FillRectangle(brush, rect);
+            e.Graphics.DrawRectangle(pen, rect);
+        }
+        else if (e.Item is ToolStripButton { Checked: true })
+        {
+            using var brush = new SolidBrush(e.Item.Selected ? _p.ButtonHover : _p.SelectionBack);
+            using var pen = new Pen(_p.Accent);
             e.Graphics.FillRectangle(brush, rect);
             e.Graphics.DrawRectangle(pen, rect);
         }
